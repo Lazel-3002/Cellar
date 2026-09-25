@@ -193,6 +193,11 @@ function LlamaCppLoadSettings({ detail, cfg, set }: { detail: ModelDetail; cfg: 
         <Field label="Seed">
           <NumberInput value={cfg.seed} onChange={(seed) => set({ seed })} placeholder="Random" />
         </Field>
+        {!!g?.mtpLayers && (
+          <Field label="Multi-token prediction" description="This model has its own layers for guessing the next few tokens; the model checks each guess, so replies are the same, only faster. Needs llama.cpp b10685 or newer; a draft model below takes precedence.">
+            <Switch checked={cfg.mtp} onCheckedChange={(mtp) => set({ mtp })} />
+          </Field>
+        )}
         <Field stacked label="Speculative decoding draft model" description="Path to a small GGUF from the same family to speed up generation.">
           <Input value={cfg.draftModelPath ?? ''} placeholder="C:\\models\\draft.gguf" onChange={(e) => set({ draftModelPath: e.target.value || null })} />
         </Field>

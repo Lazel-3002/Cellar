@@ -76,6 +76,8 @@ export interface LoadConfig {
   useMmproj: boolean;
   mmprojOffload: boolean;
   draftModelPath: string | null;
+  /** Use the model's own multi-token prediction layers for speculative decoding when it has them: the same replies, faster. */
+  mtp: boolean;
   reasoningBudget: number | null;
   chatTemplateFile: string | null;
   extraArgs: string;
@@ -103,6 +105,7 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   useMmproj: true,
   mmprojOffload: true,
   draftModelPath: null,
+  mtp: true,
   reasoningBudget: null,
   chatTemplateFile: null,
   extraArgs: '',
@@ -155,6 +158,8 @@ export interface ModelPreset {
 }
 
 export interface GgufSummary {
+  /** What the summary was read with; older cached summaries are read again (see GGUF_SUMMARY_VERSION). */
+  version?: number;
   architecture: string;
   name?: string;
   sizeLabel?: string;
@@ -173,6 +178,8 @@ export interface GgufSummary {
   expertUsedCount?: number;
   slidingWindow?: number;
   fullAttentionInterval?: number;
+  /** Multi-token prediction layers (nextn_predict_layers) the model carries for drafting its own next tokens. */
+  mtpLayers?: number;
   vocabSize?: number;
   poolingType?: number;
   parameterCount?: number;

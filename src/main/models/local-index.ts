@@ -10,7 +10,7 @@ import { logger } from '../lib/log';
 import { errorMessage, safeJsonParse } from '../lib/util';
 import { settings } from '../services/settings';
 import { paths } from '../system/paths';
-import { summarizeGguf, type ParsedShard } from './gguf';
+import { GGUF_SUMMARY_VERSION, summarizeGguf, type ParsedShard } from './gguf';
 
 const log = logger('local-index');
 
@@ -210,7 +210,8 @@ class LocalModelIndex {
         const loc = describeLocation(group.root, group.path);
         const mmproj = pickMmproj(mmprojByDir.get(group.dir) ?? []);
         const prior = previous.get(group.path);
-        const unchanged = prior && prior.size_bytes === group.size && prior.mtime === group.mtime && (prior.gguf || prior.gguf_error);
+        const current = prior?.gguf_error || (prior?.gguf && safeJsonParse<{ version?: number }>(prior.gguf, {}).version === GGUF_SUMMARY_VERSION);
+        const unchanged = prior && prior.size_bytes === group.size && prior.mtime === group.mtime && current;
         run(
           `INSERT INTO local_models (id, path, source, publisher, repo, file_name, shards, mmproj_path, size_bytes, mtime, gguf, gguf_error, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

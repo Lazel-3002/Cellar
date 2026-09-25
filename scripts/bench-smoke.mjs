@@ -14,7 +14,8 @@ const [modelName = 'Qwen3.5-9B', providerId = 'llamacpp'] = process.argv.slice(2
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = join(project, 'test-results', 'screenshots');
 mkdirSync(outDir, { recursive: true });
-const profile = join(tmpdir(), 'cellar-bench-smoke-profile');
+// One profile per model, so a second run does not delete the first one's results.
+const profile = join(tmpdir(), `cellar-bench-smoke-${modelName.replace(/[^\w.-]+/g, '_')}`);
 rmSync(profile, { recursive: true, force: true });
 
 const app = await electron.launch({ args: [project], cwd: project, env: { ...process.env, CELLAR_USER_DATA: join(profile, 'userdata'), CELLAR_NO_GLOBAL_SHORTCUT: '1' } });

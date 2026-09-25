@@ -7,7 +7,12 @@ export interface ServerLaunch {
   alias: string;
   /** Serve /v1/embeddings (embedding models). */
   embedding?: boolean;
+  /** The model has multi-token prediction layers and the runtime can use them. */
+  mtp?: boolean;
 }
+
+/** The oldest llama.cpp build Cellar has seen with --spec-type draft-mtp. */
+export const MTP_MIN_BUILD = 10685;
 
 /** Split a user-supplied argument string, honouring double and single quotes. */
 export function splitArgs(input: string): string[] {
@@ -92,6 +97,9 @@ export function buildServerArgs(launch: ServerLaunch, cfg: LoadConfig): string[]
     if (!cfg.mmprojOffload) args.push('--no-mmproj-offload');
   }
   if (cfg.draftModelPath) args.push('-md', cfg.draftModelPath);
+  // The model's own prediction layers draft a few tokens that the model then checks in one pass: the same
+  // replies, faster. A draft model or a --spec-type in the extra arguments takes precedence.
+  else if (launch.mtp && cfg.mtp && !launch.embedding && !/--spec-type\b/.test(cfg.extraArgs)) args.push('--spec-type', 'draft-mtp');
   if (cfg.reasoningBudget !== null) args.push('--reasoning-budget', String(cfg.reasoningBudget));
   if (cfg.chatTemplateFile) args.push('--chat-template-file', cfg.chatTemplateFile);
   if (cfg.extraArgs.trim()) args.push(...splitArgs(cfg.extraArgs));

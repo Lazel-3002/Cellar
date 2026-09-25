@@ -14,7 +14,7 @@ import { runtimes } from '../../runtimes/llamacpp-runtimes';
 import { settings } from '../../services/settings';
 import { fetchEmbeddings, samplingBody, streamChatCompletion, thinkingBody, toOpenAIMessages, toolsBody } from '../openai-compat';
 import type { ChatRequest, Provider } from '../types';
-import { buildServerArgs, validateLoadConfig } from './args';
+import { buildServerArgs, MTP_MIN_BUILD, validateLoadConfig } from './args';
 import { describeStage, emptyLoadInfo, failureHint, parseLogLine, type LoadInfo } from './log-parser';
 import { isImageModelFile } from '../../image/runtime';
 import { cpuOnly, gpuGate } from '../../system/gpu-gate';
@@ -174,7 +174,8 @@ export class LlamaCppProvider implements Provider {
     if (!embedding) await this.evictFor(model.id);
     const port = await freePort();
     const apiKey = randomBytes(24).toString('hex');
-    const args = buildServerArgs({ modelPath: model.path, mmprojPath: model.mmprojPath, port, alias: model.id, embedding }, config);
+    const mtp = !!model.gguf?.mtpLayers && (runtime.build ?? 0) >= MTP_MIN_BUILD;
+    const args = buildServerArgs({ modelPath: model.path, mmprojPath: model.mmprojPath, port, alias: model.id, embedding, mtp }, config);
     log.info('starting llama-server', runtime.serverPath, args.join(' '));
 
     const child = spawn(runtime.serverPath, args, {

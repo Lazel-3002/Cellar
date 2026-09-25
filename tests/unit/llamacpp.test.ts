@@ -65,6 +65,20 @@ describe('buildServerArgs', () => {
     expect(flag(args, '--load-mode')).toBe('none');
     expect(buildServerArgs(launch, DEFAULT_LOAD_CONFIG)).not.toContain('--load-mode');
   });
+
+  it('turns on multi-token prediction only for a model that has it, unless switched off or overridden', () => {
+    expect(flag(buildServerArgs({ ...launch, mtp: true }, DEFAULT_LOAD_CONFIG), '--spec-type')).toBe('draft-mtp');
+    expect(buildServerArgs(launch, DEFAULT_LOAD_CONFIG)).not.toContain('--spec-type');
+    expect(buildServerArgs({ ...launch, mtp: true }, { ...DEFAULT_LOAD_CONFIG, mtp: false })).not.toContain('--spec-type');
+    // A draft model, or the user's own --spec-type, takes precedence.
+    const draft = buildServerArgs({ ...launch, mtp: true }, { ...DEFAULT_LOAD_CONFIG, draftModelPath: 'C:\\models\\d.gguf' });
+    expect(draft).not.toContain('--spec-type');
+    expect(flag(draft, '-md')).toBe('C:\\models\\d.gguf');
+    const own = buildServerArgs({ ...launch, mtp: true }, { ...DEFAULT_LOAD_CONFIG, extraArgs: '--spec-type ngram-simple' });
+    expect(own.filter((a) => a === '--spec-type')).toHaveLength(1);
+    expect(flag(own, '--spec-type')).toBe('ngram-simple');
+    expect(buildServerArgs({ ...launch, mtp: true, embedding: true }, DEFAULT_LOAD_CONFIG)).not.toContain('--spec-type');
+  });
 });
 
 describe('splitArgs / validateLoadConfig', () => {

@@ -1051,3 +1051,7 @@ The user compared two local models by hand (Qwen3.8-35B-A3B-Distill against Qwen
 - *Time per task* — median minutes per task, the number that decides whether a model is usable day to day.
 
 **Build order.** 1) runner core, store, Speed + Reasoning + Instructions, leaderboard; 2) Tool use; 3) Bug hunting from git history; 4) Long tasks + Make something on the Cowork agent with folder checkers; 5) judge model; 6) compare view and scheduled runs.
+
+**Found along the way (2026-09-26).**
+- *Multi-token prediction.* Qwen3.5/3.6/3.8 GGUFs from the MTP repos carry their own draft layers (`<arch>.nextn_predict_layers = 1`), but Cellar never passed `--spec-type draft-mtp`, so they ran at plain speed. It now does, when the file has the layers and llama.cpp is b10685 or newer (a Load settings switch, on by default; a draft model or the user's own `--spec-type` wins). GGUF summaries carry a version so cached ones are read again. Measured with the Quick benchmark on Qwen3.6-35B-A3B-MTP: 39.7 → 49.9 tok/s, the same 94%.
+- *First Quick results (thinking on, the user's preset):* Qwen3.6-35B-A3B-MTP 94% in ~12 min (~26K tokens); Qwen3.8-35B-A3B-Distill 94% in 4.4 min (8.6K tokens, reasoning in a few hundred characters where Qwen3.5-9B spent 40,000 on √196). Single runs: each model failed a different task than on its previous run, which is what repeats are for.

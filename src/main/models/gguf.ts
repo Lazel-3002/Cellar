@@ -65,6 +65,9 @@ export function tensorBytes(dtype: number, shape: Array<bigint | number>): numbe
   return Math.ceil(elements / block) * size;
 }
 
+/** Bump when the summary gains a field, so summaries cached before it are read again from the file. 2: mtpLayers. */
+export const GGUF_SUMMARY_VERSION = 2;
+
 export function detectReasoningStyle(template: string | undefined): ReasoningStyle {
   if (!template) return 'none';
   if (/reasoning_effort/.test(template)) return 'effort';
@@ -150,6 +153,8 @@ export function summarizeGguf(shards: ParsedShard[], parameterCount?: number): G
     expertUsedCount: num(md, k('expert_used_count')),
     slidingWindow: num(md, k('attention.sliding_window')),
     fullAttentionInterval: num(md, k('full_attention_interval')),
+    mtpLayers: num(md, k('nextn_predict_layers')),
+    version: GGUF_SUMMARY_VERSION,
     vocabSize: num(md, k('vocab_size')) ?? (Array.isArray(tokens) ? tokens.length : undefined),
     poolingType,
     parameterCount,
