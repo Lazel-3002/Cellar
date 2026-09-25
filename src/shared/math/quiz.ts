@@ -123,6 +123,8 @@ function fractions(rng: Rng, difficulty: QuizDifficulty): Draft {
   const n2 = rng.int(1, d2 - 1 || 1);
   const operator = difficulty === 'easy' ? rng.pick(['+', '-']) : rng.pick(['+', '-', '·', '/']);
   const expression = `${n1}/${d1} ${operator} ${n2}/${d2}`;
+  // "1/9 / 7/11" read left to right is ((1/9)/7)/11; a fraction divided by a fraction needs each kept whole.
+  if (operator === '/') return fromSolution(`Work out and simplify: ${n1}/${d1} ÷ ${n2}/${d2}`, solveExpression(`(${n1}/${d1}) / (${n2}/${d2})`));
   return fromSolution(`Work out and simplify: ${expression}`, solveExpression(expression));
 }
 
