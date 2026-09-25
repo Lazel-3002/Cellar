@@ -249,7 +249,11 @@ class Scheduler {
 
   async tick(now = Date.now()): Promise<void> {
     let fired = false;
-    for (const row of all<TaskRow>('SELECT * FROM scheduled_tasks WHERE enabled = 1')) {
+    for (const { id } of all<{ id: string }>('SELECT id FROM scheduled_tasks WHERE enabled = 1')) {
+      // Read the row fresh: an earlier run in this loop can take a while, and the user may have
+      // turned this task off, edited or deleted it meanwhile.
+      const row = get<TaskRow>('SELECT * FROM scheduled_tasks WHERE id = ? AND enabled = 1', id);
+      if (!row) continue;
       const oneShot = row.one_shot === 1;
       const due = oneShot ? row.fire_at : nextFire(row.cron, row.last_fire_at ?? row.created_at);
       if (due === null || due > now || this.firing.has(row.id)) continue;
