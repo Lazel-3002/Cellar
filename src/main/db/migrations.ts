@@ -378,4 +378,14 @@ export const migrations: string[] = [
     PRIMARY KEY (book_id, page, model)
   );
   `,
+  /* 13: Image — projects of generated and edited pictures (the pictures are attachments) */ `
+  CREATE TABLE image_projects (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX image_projects_updated ON image_projects(updated_at DESC);
+  `,
 ];

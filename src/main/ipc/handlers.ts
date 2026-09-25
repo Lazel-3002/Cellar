@@ -38,6 +38,7 @@ import { applyTitleBarTheme } from '../window';
 import { registerDesignHandlers } from '../design/ipc';
 import { registerMathHandlers } from '../math/ipc';
 import { registerStudyHandlers } from '../study/ipc';
+import { registerImageHandlers } from '../image/ipc';
 import { registerM4Handlers } from './m4-handlers';
 import { handle } from './register';
 
@@ -376,4 +377,5 @@ export function registerIpcHandlers(): void {
   registerDesignHandlers();
   registerMathHandlers();
   registerStudyHandlers();
+  registerImageHandlers();
 }

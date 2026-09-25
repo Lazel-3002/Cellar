@@ -75,6 +75,8 @@ function defaults(): StoredSettings {
     voiceModel: 'ggml-base.bin',
     voiceLanguage: 'auto',
     embeddingModel: null,
+    imageModel: '',
+    imageFreeVram: true,
     autoUpdateCheck: true,
     voiceReplies: false,
     voiceReplyVoice: '',
@@ -209,6 +211,8 @@ class SettingsService {
     if (patch.voiceModel !== undefined && /^ggml-[\w.-]+\.bin$/.test(patch.voiceModel)) set('voiceModel', patch.voiceModel);
     if (patch.voiceLanguage !== undefined && /^(auto|[a-z]{2,3})$/.test(patch.voiceLanguage)) set('voiceLanguage', patch.voiceLanguage);
     if (patch.embeddingModel !== undefined) set('embeddingModel', patch.embeddingModel && patch.embeddingModel.providerId && patch.embeddingModel.modelId ? { providerId: patch.embeddingModel.providerId, modelId: patch.embeddingModel.modelId } : null);
+    if (patch.imageModel !== undefined) set('imageModel', patch.imageModel.slice(0, 4096));
+    if (patch.imageFreeVram !== undefined) set('imageFreeVram', !!patch.imageFreeVram);
     if (patch.autoUpdateCheck !== undefined) set('autoUpdateCheck', !!patch.autoUpdateCheck);
     if (patch.voiceReplies !== undefined) set('voiceReplies', !!patch.voiceReplies);
     if (patch.voiceReplyVoice !== undefined) set('voiceReplyVoice', patch.voiceReplyVoice.trim().slice(0, 200));

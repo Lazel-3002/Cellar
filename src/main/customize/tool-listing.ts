@@ -141,6 +141,7 @@ export async function listTools(scope: ToolScope, conversationId?: string, model
     browser: scope !== 'math' && scope !== 'design' && scope !== 'study',
     reminders: scope !== 'math' && scope !== 'design' && scope !== 'study',
     computer: scope !== 'math' && scope !== 'design' && scope !== 'study',
+    images: scope !== 'math' && scope !== 'study' && scope !== 'code' && !incognito,
   });
   const tools = [...base, ...extras].map(describe);
   const connectorPolicies = new Map<string, string>();

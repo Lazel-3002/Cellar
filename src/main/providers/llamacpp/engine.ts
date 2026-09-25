@@ -16,6 +16,8 @@ import { fetchEmbeddings, samplingBody, streamChatCompletion, thinkingBody, toOp
 import type { ChatRequest, Provider } from '../types';
 import { buildServerArgs, validateLoadConfig } from './args';
 import { describeStage, emptyLoadInfo, failureHint, parseLogLine, type LoadInfo } from './log-parser';
+import { isImageModelFile } from '../../image/runtime';
+import { cpuOnly, gpuGate } from '../../system/gpu-gate';
 
 const log = logger('llamacpp');
 const MAX_LOG_LINES = 4000;
@@ -131,7 +133,11 @@ export class LlamaCppProvider implements Provider {
   }
 
   async listModels(): Promise<ModelEntry[]> {
-    return localModels.list().map((m) => this.toEntry(m));
+    // Image models (Qwen Image and its VAE) are GGUFs too, but belong to Image, not to chat.
+    return localModels
+      .list()
+      .filter((m) => !isImageModelFile(m.path))
+      .map((m) => this.toEntry(m));
   }
 
   private emitProgress(modelId: string, info: LoadInfo, onProgress?: (e: LoadProgressEvent) => void, stage?: LoadProgressEvent['stage']) {
@@ -296,6 +302,7 @@ export class LlamaCppProvider implements Provider {
       port: inst.port,
       startedAt: inst.startedAt,
       config: inst.config,
+      activeRequests: inst.activeRequests,
     };
   }
 
@@ -350,6 +357,8 @@ export class LlamaCppProvider implements Provider {
   }
 
   async *chat(req: ChatRequest): AsyncGenerator<StreamEvent> {
+    // An Image job holds the graphics memory: wait for it rather than load (or keep using) the GPU next to it.
+    if (!cpuOnly(req.load.gpuLayers)) await gpuGate.whenFree(req.onStatus, req.signal);
     let inst = this.instances.get(req.entry.ref.modelId);
     if (!inst || inst.state === 'error' || inst.state === 'stopped') {
       if (!settings.get().jitLoad) throw new Error('This model is not loaded. Load it from the model picker first.');

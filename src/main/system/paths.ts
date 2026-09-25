@@ -33,6 +33,8 @@ export interface CellarPaths {
   boards: string;
   /** Study: copies of imported PDFs, one per book. */
   books: string;
+  /** stable-diffusion.cpp builds, for Image. */
+  sdcpp: string;
   /** Claude Desktop's config and Claude Code's skills, for importing. */
   claudeDesktopConfig: string;
   claudeSkills: string;
@@ -73,6 +75,7 @@ export function initPaths(userData: string, artifactRuntimeDir: string): CellarP
     designs: join(cellarHome, 'designs'),
     boards: join(cellarHome, 'boards'),
     books: join(cellarHome, 'books'),
+    sdcpp: join(cellarHome, 'runtimes', 'stable-diffusion.cpp'),
     claudeDesktopConfig: join(process.env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'Claude', 'claude_desktop_config.json'),
     claudeSkills: join(home, '.claude', 'skills'),
     scheduledRegistry: join(cellarHome, 'scheduled_tasks.json'),

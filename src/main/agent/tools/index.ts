@@ -15,6 +15,7 @@ import { createDocx, createPdf, createPptx, createXlsx, normalizeTodoArgs, todoW
 import { createReminderTool } from './reminder';
 import type { AgentTool } from './types';
 import { webFetch, webSearch } from './web';
+import { imageToolsIfReady } from '../../image/tools';
 
 export const ALL_TOOLS: AgentTool[] = [
   listDir,
@@ -67,6 +68,8 @@ export interface ExtraToolOptions {
   reminders?: boolean;
   /** Offer computer use here (chats, Cowork tasks and Code sessions; not Math, Design or Study). */
   computer?: boolean;
+  /** Offer generate_image and edit_image here, when Image is set up (chats, Cowork tasks and Design). */
+  images?: boolean;
 }
 
 /** Skills, memory, past-chat search, the built-in browser, reminders and connector tools, as the settings allow. */
@@ -79,6 +82,7 @@ export async function extraTools(options: ExtraToolOptions): Promise<AgentTool[]
   if (options.computer && options.settings.computerUse && process.platform === 'win32') {
     tools.push(...COMPUTER_TOOLS.filter((t) => !options.readOnly || COMPUTER_READ_ONLY.has(t.name)));
   }
+  if (options.images) tools.push(...(await imageToolsIfReady()));
   if (options.reminders && options.settings.selfScheduling && !options.incognito) tools.push(createReminderTool as AgentTool);
   if (options.settings.memoryEnabled && !options.incognito) tools.push(rememberTool as AgentTool, forgetTool as AgentTool);
   if (hasChatReference(options.settings) && !options.incognito) tools.push(searchChatsTool as AgentTool, readChatTool as AgentTool);

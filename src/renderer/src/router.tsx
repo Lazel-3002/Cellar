@@ -6,6 +6,7 @@ import { CustomizePage } from './pages/CustomizePage';
 import { DesignEditorPage, DesignHomePage } from './pages/DesignPage';
 import { MathBoardPage, MathHomePage } from './pages/MathPage';
 import { StudyHomePage, StudyReaderPage } from './pages/StudyPage';
+import { ImageEditorPage, ImageHomePage } from './pages/ImagePage';
 import { ScheduledPage } from './pages/ScheduledPage';
 import { DiscoverPage } from './pages/DiscoverPage';
 import { HomePage } from './pages/HomePage';
@@ -52,6 +53,8 @@ const routes = [
   createRoute({ getParentRoute: () => rootRoute, path: '/math/$conversationId', component: MathBoardPage }),
   createRoute({ getParentRoute: () => rootRoute, path: '/study', component: StudyHomePage }),
   createRoute({ getParentRoute: () => rootRoute, path: '/study/$conversationId', component: StudyReaderPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: '/image', component: ImageHomePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: '/image/$projectId', component: ImageEditorPage }),
 ] as const;
 
 const routeTree = rootRoute.addChildren([...routes]);

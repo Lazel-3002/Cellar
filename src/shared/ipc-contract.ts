@@ -56,6 +56,19 @@ import type {
   StudyRenderRequest,
   StudySession,
 } from './types/study';
+import type {
+  ImageChangedEvent,
+  ImageDownloadProgress,
+  ImageFileRole,
+  ImageGenerateRequest,
+  ImageJob,
+  ImageProject,
+  ImageProjectSummary,
+  ImageRuntime,
+  ImageRuntimeVariant,
+  ImageSettings,
+  ImageStatus,
+} from './types/image';
 import type { DownloadJob, HfModelSummary, HfRepoDetail, HfSearchQuery, QuantFit, StartDownloadInput } from './types/hub';
 import type {
   LoadConfig,
@@ -455,6 +468,39 @@ export interface IpcInvokeMap {
   /** Generates a practice test with answers and worked solutions. */
   'math:quiz': Handler<[request: import('./math/quiz').QuizRequest], import('./math/quiz').GeneratedQuiz>;
 
+  /** Image: the engine, its model files and what is missing. */
+  'image:status': Handler<[], ImageStatus>;
+  'image:installRuntime': Handler<[variant: ImageRuntimeVariant], ImageRuntime>;
+  /** The tag of a newer engine build, or null. */
+  'image:checkUpdate': Handler<[], string | null>;
+  'image:download': Handler<[role: ImageFileRole], void>;
+  'image:setModel': Handler<[path: string], void>;
+  /** A picture's bytes (the attachment scheme is another origin, and a canvas needs same-origin pixels). */
+  'image:bytes': Handler<[attachmentId: string], Uint8Array>;
+  /** Asks where to save a picture; null when cancelled. */
+  'image:save': Handler<[attachmentId: string, fileName: string], string | null>;
+  /** The Image project a picture belongs to (made from it when it has none), with that picture current. */
+  'image:openFor': Handler<[attachmentId: string, title?: string], { projectId: string }>;
+  /** The current picture of the project an attachment belongs to, when it is a different one. */
+  'image:latestFor': Handler<[attachmentId: string], string | null>;
+  'image:list': Handler<[], ImageProjectSummary[]>;
+  'image:get': Handler<[projectId: string], ImageProject>;
+  'image:create': Handler<[title?: string], ImageProject>;
+  'image:rename': Handler<[projectId: string, title: string], void>;
+  'image:delete': Handler<[projectId: string], void>;
+  'image:saveSettings': Handler<[projectId: string, settings: ImageSettings], void>;
+  'image:setRefs': Handler<[projectId: string, attachmentIds: string[]], void>;
+  'image:setCurrent': Handler<[projectId: string, versionId: string], void>;
+  'image:deleteVersion': Handler<[projectId: string, versionId: string], void>;
+  /** Adds a picture of yours (an attachment) as a version to edit. */
+  'image:import': Handler<[projectId: string, attachmentId: string], void>;
+  /** Queues a picture (one job per variation); returns the job ids. */
+  'image:generate': Handler<[request: ImageGenerateRequest], string[]>;
+  'image:cancel': Handler<[jobId: string], void>;
+  'image:jobs': Handler<[], ImageJob[]>;
+  /** Rewrites a prompt with a chat model on the CPU. */
+  'image:improve': Handler<[input: { prompt: string; edit: boolean; refs: number; marked: boolean; model?: ModelRef }], string>;
+
   /** Study: the shelf of books. */
   'study:list': Handler<[], BookSummary[]>;
   /** Adds PDFs to the shelf (a file already there opens the existing book); returns each book's latest chat. */
@@ -525,6 +571,9 @@ export interface IpcEventMap {
   /** Main wants a picture of a page from an open viewer (for a vision model). */
   'study:render': StudyRenderRequest;
   'study:progress': StudyImportProgress;
+  'image:changed': ImageChangedEvent;
+  'image:job': ImageJob;
+  'image:progress': ImageDownloadProgress;
   'update:changed': AppUpdateState;
 }
 
@@ -767,6 +816,29 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'math:calculate': true,
   'math:solve': true,
   'math:quiz': true,
+  'image:status': true,
+  'image:installRuntime': true,
+  'image:checkUpdate': true,
+  'image:download': true,
+  'image:setModel': true,
+  'image:bytes': true,
+  'image:save': true,
+  'image:openFor': true,
+  'image:latestFor': true,
+  'image:list': true,
+  'image:get': true,
+  'image:create': true,
+  'image:rename': true,
+  'image:delete': true,
+  'image:saveSettings': true,
+  'image:setRefs': true,
+  'image:setCurrent': true,
+  'image:deleteVersion': true,
+  'image:import': true,
+  'image:generate': true,
+  'image:cancel': true,
+  'image:jobs': true,
+  'image:improve': true,
   'study:list': true,
   'study:import': true,
   'study:open': true,
@@ -820,6 +892,9 @@ const eventChannelFlags: Record<EventChannel, true> = {
   'study:goto': true,
   'study:render': true,
   'study:progress': true,
+  'image:changed': true,
+  'image:job': true,
+  'image:progress': true,
   'update:changed': true,
 };
 

@@ -226,6 +226,8 @@ export interface LoadedModelInfo {
   port?: number;
   startedAt: number;
   config?: LoadConfig;
+  /** Replies streaming from it right now (llama.cpp only). */
+  activeRequests?: number;
 }
 
 export interface ModelDetail {

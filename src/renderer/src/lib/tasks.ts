@@ -244,6 +244,10 @@ export function describeTool(part: Pick<ToolPart, 'name' | 'args' | 'connector'>
       return { icon: AppWindow, done: 'Scrolled the page', active: 'Scrolling the page', failed: "Couldn't scroll the page" };
     case 'browse_tabs':
       return { icon: AppWindow, done: 'Checked the browser tabs', active: 'Checking the browser tabs', failed: "Couldn't check the browser tabs" };
+    case 'generate_image':
+      return { icon: FileImage, done: 'Made a picture:', active: 'Making a picture:', failed: "Couldn't make a picture:", target: short(text(args.prompt), 60) };
+    case 'edit_image':
+      return { icon: FileImage, done: 'Edited the picture:', active: 'Editing the picture:', failed: "Couldn't edit the picture:", target: short(text(args.prompt), 60) };
     case 'computer_screenshot':
       return { icon: Monitor, done: args.zoom ? 'Looked closer at the screen' : 'Looked at the screen', active: args.zoom ? 'Looking closer at the screen' : 'Looking at the screen', failed: "Couldn't see the screen" };
     case 'computer_click': {

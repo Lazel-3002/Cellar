@@ -1,6 +1,6 @@
 import { useState, type ComponentType, type SVGProps } from 'react';
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { BookOpen, BriefcaseBusiness, ChevronDown, Clock, Columns2, Ellipsis, FolderClosed, ListFilter, LoaderCircle, Palette, Pencil, Plus, Puzzle, Shapes, Sigma, Star, Trash } from 'lucide-react';
+import { BookOpen, BriefcaseBusiness, Image as ImageIcon, ChevronDown, Clock, Columns2, Ellipsis, FolderClosed, ListFilter, LoaderCircle, Palette, Pencil, Plus, Puzzle, Shapes, Sigma, Star, Trash } from 'lucide-react';
 import type { ConversationSummary } from '@shared/types/chat';
 import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuSub, MenuTrigger } from '@/components/ui/menu';
 import { Tip } from '@/components/ui/misc';
@@ -207,6 +207,7 @@ export function Sidebar() {
         <NavItem icon={Palette} label="Design" to="/design" active={pathname.startsWith('/design')} />
         <NavItem icon={Sigma} label="Math" to="/math" active={pathname.startsWith('/math')} />
         <NavItem icon={BookOpen} label="Study" to="/study" active={pathname.startsWith('/study')} />
+        <NavItem icon={ImageIcon} label="Image" to="/image" active={pathname.startsWith('/image')} />
         <NavItem icon={Columns2} label="Playground" to="/playground" active={pathname.startsWith('/playground')} />
       </div>
       <div className="flex h-[44px] items-center gap-1 border-t border-divider px-2">

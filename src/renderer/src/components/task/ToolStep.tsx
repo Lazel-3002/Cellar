@@ -119,6 +119,16 @@ function ScreenShot({ id }: { id: string }) {
   );
 }
 
+/** A picture the model made or edited, shown under the step without opening it. */
+function MadePicture({ id }: { id: string }) {
+  const [large, setLarge] = useState(false);
+  return (
+    <button type="button" onClick={() => setLarge((v) => !v)} className="mt-1 mb-2 ml-[30px] block" title={large ? 'Show smaller' : 'Show larger'} data-testid="made-picture">
+      <img src={attachmentImageUrl(id)} alt="The picture" className={cn('rounded-xl border border-divider', large ? 'max-h-[80vh] w-auto max-w-full' : 'max-h-80 w-auto')} />
+    </button>
+  );
+}
+
 /** Code sessions let file steps open in the editor pane. */
 export const OpenFileContext = createContext<((path: string) => void) | null>(null);
 
@@ -155,6 +165,7 @@ export function ToolStep({ part, messageId, defaultOpen = false }: { part: ToolP
           <ChevronRight className={cn('size-3.5 opacity-0 transition group-hover:opacity-100', open && 'rotate-90 opacity-100')} />
         </span>
       </button>
+      {part.category === 'image' && part.status === 'done' && part.resultImages?.length ? <MadePicture id={part.resultImages[part.resultImages.length - 1]} /> : null}
       {open && (
         <div className="mt-1 mb-2 ml-[30px] space-y-2 animate-fade-in">
           {onOpenFile && FILE_TOOLS.has(part.name) && str(part.args?.path) && part.status !== 'denied' && (

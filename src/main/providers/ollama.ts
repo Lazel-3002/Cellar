@@ -3,6 +3,7 @@ import type { InferenceParams, LoadConfig, LoadedModelInfo, ModelEntry, Reasonin
 import type { ProviderStatus } from '@shared/types/providers';
 import type { StoredProviderConfig } from '../db/provider-configs';
 import { errorMessage, fetchWithTimeout } from '../lib/util';
+import { cpuOnly, gpuGate } from '../system/gpu-gate';
 import { baseEntry } from './openai-compat';
 import { parseNDJSON } from './stream-parsers';
 import { ProviderHttpError, readErrorBody, trimBaseUrl, type ChatRequest, type Provider, type ProviderMessage } from './types';
@@ -228,7 +229,7 @@ export class OllamaProvider implements Provider {
     return (running.models ?? []).map((m) => ({
       ref: { providerId: this.id, modelId: m.name },
       contextLength: m.context_length,
-      gpuBufferMiB: m.size_vram ? Math.round(m.size_vram / 1048576) : undefined,
+      gpuBufferMiB: typeof m.size_vram === 'number' ? Math.round(m.size_vram / 1048576) : undefined,
       startedAt: Date.now(),
     }));
   }
@@ -270,6 +271,8 @@ export class OllamaProvider implements Provider {
   }
 
   async *chat(req: ChatRequest): AsyncGenerator<StreamEvent> {
+    // An Image job holds the graphics memory; Ollama would load this model onto the GPU next to it.
+    if (!cpuOnly(req.load.gpuLayers)) await gpuGate.whenFree(req.onStatus, req.signal);
     const think = ollamaThink(req.entry.reasoningStyle, req.thinking);
     const body: Record<string, unknown> = {
       model: req.entry.ref.modelId,

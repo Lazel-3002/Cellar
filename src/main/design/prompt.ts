@@ -70,6 +70,11 @@ export function buildDesignPrompt(input: DesignPromptInput): string {
       );
     }
   }
+  if (input.toolNames.includes('generate_image')) {
+    parts.push(
+      'Pictures: generate_image makes a photo or illustration on this computer (about a minute each), so use it for a hero image, a background or a product shot rather than leaving an empty image frame. Pick its aspect to match the frame (16:9 for full-slide backgrounds). edit_image changes a picture already in the design. Make a picture only when it helps the design, at most two or three per request.',
+    );
+  }
   if (input.images.length) {
     parts.push(`Images the user attached (use as an image element's src, or content.image):\n${input.images.map((img) => `- attachment:${img.id} (${img.name})`).join('\n')}`);
   }

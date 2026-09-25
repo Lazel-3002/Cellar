@@ -96,6 +96,10 @@ export interface AppSettings {
   voiceModel: string;
   /** Dictation language: 'auto' or an ISO 639-1 code. */
   voiceLanguage: string;
+  /** Image: the image model file in use ('' picks the first one found). */
+  imageModel: string;
+  /** Image: unload chat models before generating, so the image model has the graphics memory. */
+  imageFreeVram: boolean;
   /** Embedding model for project knowledge search; null keeps keyword search only. */
   embeddingModel: ModelRef | null;
   /** Automatic background update checks (every few hours). "Check for updates" in Settings always runs regardless. */

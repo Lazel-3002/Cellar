@@ -76,7 +76,7 @@ export interface TaskState {
  * design, math and study: canvas, board or book changes (undoable, never ask). browser: the built-in Chromium panel.
  * module: `call`, which delegates work to another Cellar module. computer: seeing and using the Windows desktop.
  */
-export type ToolCategory = 'read' | 'edit' | 'command' | 'web' | 'plan' | 'connector' | 'memory' | 'design' | 'math' | 'study' | 'browser' | 'module' | 'computer';
+export type ToolCategory = 'read' | 'edit' | 'command' | 'web' | 'plan' | 'connector' | 'memory' | 'design' | 'math' | 'study' | 'browser' | 'module' | 'computer' | 'image';
 
 export type ToolPartStatus = 'streaming' | 'awaiting-approval' | 'running' | 'done' | 'error' | 'denied' | 'cancelled';
 

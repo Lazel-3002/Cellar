@@ -505,6 +505,7 @@ export class TaskRunner {
         browser: !task.math && !task.design && !task.study,
         reminders: !task.math && !task.design && !task.study,
         computer: !task.math && !task.design && !task.study,
+        images: !task.math && !task.study && !task.code && !store.incognito,
       });
       const tools = [...baseTools, ...extras];
       const sections = tools.some((t) => t.category === 'computer')

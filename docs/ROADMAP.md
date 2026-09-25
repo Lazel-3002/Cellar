@@ -17,6 +17,7 @@ Source of truth for milestone goals. The original Milestone 1 plan is at
 | **M8.2 Playground** | Two models answering the same prompt side by side, one after the other, with per-model follow-ups | ✅ Done 2026-09-18 |
 | **M9 Study** | A PDF (textbook, worksheet) beside a tutor: pick what the model reads, write and draw on the pages, the tutor checks, marks and fills in answers | ✅ Done 2026-09-23 (v8.0.0) |
 | **M10 Computer use** | The model sees the Windows desktop and works the mouse and keyboard in the user's own apps, with numbered controls for small models, an on-screen bar, and approvals for anything that sends, buys or deletes | ✅ Built 2026-09-23 (not released yet) |
+| **M11 Image** | Generate and edit pictures locally with Qwen Image 2.1: references on the left, a canvas you can mark up in the middle, settings on the right; Design, Chat and Cowork can make and edit images too | ✅ Built 2026-09-25 (not released yet) |
 
 Product goal throughout: behave almost 1:1 like Claude Desktop (Chat / Cowork / Code), but every model runs locally — built-in llama.cpp, Ollama, LM Studio, Unsloth Studio, or any OpenAI-compatible server — with LM Studio-grade control over how models load. Cellar keeps its own logo; no Anthropic branding.
 
@@ -967,3 +968,51 @@ Real software (`scripts/computer-smoke.mjs`, throwaway profile, Ollama qwen3.5:9
   turns `/flag` arguments into paths (use `-flag`, or `MSYS_NO_PATHCONV=1`).
 - **The main process can import text with `?raw`** (electron-vite passes it through); the node
   tsconfig needs a `declare module '*.cs?raw'` for it.
+
+
+## M11 Image — built (2026-09-25, not released yet)
+
+The user found Qwen Image 2.1 in Model Hub search, downloaded it, and asked for a place to use it. Their sketch: reference images on the left, the image in the middle where you can draw on it to point at what to change ("remove the bracelet I circled in red, make the thing in yellow bigger"), model settings on the right, and Design able to use it.
+
+**Model.** Qwen Image 2.1: a 7B single-stream DiT that both generates and edits, up to 10 reference images, trained to follow edits marked with circles, painted annotations or masks, RGBA output with the prefix "This is an RGBA image with transparency." Three files:
+- denoiser `unsloth/Qwen-Image-2.1-GGUF` (the user has `qwen-image-2.1-Q5_K_S.gguf`, 4.5 GB),
+- text encoder `unsloth/Qwen3-VL-8B-Instruct-GGUF` `Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf` (5.1 GB),
+- VAE `unsloth/Qwen-Image-2.1-FP8` `vae/qwen_image_2.1_vae_bf16.safetensors` (0.7 GB).
+
+Unsloth's suggested settings: 20 steps, cfg 6.0, euler, 1024×1024; aspect ratios 1:1, 4:3, 3:4, 3:2, 2:3, 16:9, 9:16 up to 2752×1536. References are named in the prompt as `<image1>`, `<image2>`…, image 1 being the one edited; good edit prompts give each image one role and say what must stay unchanged before the change.
+
+**Runtime.** Cellar downloads and runs **stable-diffusion.cpp** (leejet/stable-diffusion.cpp, Windows CUDA 12 build + its cudart zip) the way it runs whisper.cpp: a release picked from GitHub, kept under `~/.cellar/runtimes`, no Python. ComfyUI is not required.
+
+**VRAM on 8 GB.** Denoiser 4.5 GB + encoder 5.1 GB do not both fit next to a chat model. Plan: unload the chat model before a generation (reload after), run the encoder first or on the CPU, and let sd.cpp offload what it must.
+
+**Surface.** A new sidebar mode, **Image**:
+- Left: numbered reference slots (up to 10) — drop, paste, attachments, earlier results.
+- Middle: the canvas with markup tools (brush, circle, arrow, text) in a few colors; the marked image goes to the model as image 1, since the model is trained on marked edits (keep the clean copy per version; fall back to clean + marked as two images only if marks leak into results). A version strip under it; branch from any version. The prompt box sits under the canvas.
+- Right: aspect, size, variations, seed lock; steps, cfg, sampler under Advanced; model files.
+- **Improve prompt**: an optional button that rewrites the prompt with a small chat model on the CPU (gemma-4-E2B does 20–30 tok/s there), so the GPU stays free for the image model.
+
+**Elsewhere.** `generate_image` and `edit_image(prompt, images[])` tools for Design, Chat and Cowork, returning an `attachment:<id>`; "Open in Image" on a Design image, and back to the artboard.
+
+**Order.** 1) sd.cpp runtime + one real image from the CLI on this GPU; 2) main-side service (queue, VRAM handoff, progress); 3) the Image page; 4) markup + edits; 5) tools for Design/Chat/Cowork.
+
+### Delivered
+- `src/main/image/runtime.ts`: installs the newest leejet/stable-diffusion.cpp Windows build that has the chosen variant (CUDA 12 + its cudart zip for NVIDIA, Vulkan, CPU) into `~/.cellar/runtimes/stable-diffusion.cpp/<variant>`; finds the model files anywhere in the models folder by name and downloads missing ones from Hugging Face under `<publisher>/<repo>` like Model Hub (the vision part goes next to its encoder). Image GGUFs carry no metadata (only `model.diffusion_model.*` tensors), so the llama.cpp model list leaves them out by file name.
+- `engine.ts`: one job at a time through `sd-cli` (`--offload-to-cpu --diffusion-fa`, euler, `-r` per input picture, `--llm_vision` for edits, `--backend vae=cpu` for Clean decode); unloads chat models that hold graphics memory first (not ones loaded wholly in RAM); follows the log for stage and step (the tensor-loading bars count GB/s and are not steps); variations are consecutive seeds. `runOne` waits for a job, for the tools.
+- `store.ts`: `image_projects` (migration 13) with references, versions (parent, prompt, seed, size, time, marked) and settings as JSON; every picture is an attachment, so the orphan sweep skips ones a project uses.
+- The Image page (`pages/ImagePage.tsx`, `components/image/Markup.tsx`): home with setup (engine + four files, live download progress), a prompt box, "Edit a photo" and projects; the editor as planned. Marks are composited onto the picture in the renderer (the picture's bytes come over IPC as a blob URL: `cellar-attachment://` is another origin and would taint the canvas), and the prompt gets a note that the marks are pointers to remove. Improve prompt runs the chosen chat model with `gpuLayers: 0`.
+- `generate_image` / `edit_image` (`tools.ts`) in chats, Cowork tasks and Design when Image is ready (not Code, Math, Study or incognito); each call lands in an Image project (an edit continues its picture's project) and the picture shows under the tool step. The Design prompt mentions them. Design's inspector has **Edit in Image…** and, once a newer version exists there, **Use the latest from Image**.
+- Measured on the RTX 5060 8 GB with the Q5_K_S model: 1024×1024 at 20 steps in about 60 s (cfg 1.0; cfg 6.0 takes ~104 s), a marked edit in about 110–130 s, Improve prompt with gemma-4-E2B on the CPU in ~5 s. `node scripts/image-smoke.mjs` drives all of it through the UI.
+
+### Follow-ups (2026-09-25)
+- **Sharing the GPU with chat** (`src/main/system/gpu-gate.ts`): from its first job until the queue is empty, Image holds a gate; llama.cpp and Ollama chat requests that would use the GPU wait at it ("Waiting for Image to finish…") instead of loading next to sd-cli. Requests with no GPU layers (the prompt helper) never wait. Before unloading, a job lets replies that are already streaming finish (up to 2 minutes, "Waiting for a chat reply to finish…"). When the queue empties, the unloaded chat models load again, unless a waiting chat already took the GPU. `node scripts/image-gate-smoke.mjs` checks both on real models (Qwen3.5-9B: back on the GPU 8 s after the picture; a chat sent mid-picture answers once it is done).
+- **References** are taken when a job is queued, so changing them does not alter variations already waiting; `edit_image` passes its references with the request instead of replacing the project's.
+- **Engine updates:** the Image settings show "Update to <tag>" when a newer build exists (checked hourly); installing unpacks next to the working build and swaps it in only when complete, and refuses while a picture is being made.
+- **Save As… and Edit in Image… names:** two regexes had lost their backslashes (every letter except "w" became "-"; "arrow" lost "ow").
+- Engine `master-919-19bbbca` measured: 1024×1024 at 20 steps in 68 s, a marked edit in 116 s, GPU decode clean.
+
+### Known gaps
+- The CUDA VAE decode left a white block on the brightest highlight (CPU decode was clean). Reported as leejet/stable-diffusion.cpp#2050 and fixed upstream by #2054 in `master-914`; the issue's repro on `master-919-19bbbca` (RTX 5060) now has 0 white pixels under the lantern (497 before). **Clean decode** stays for older builds.
+- At 1024×1024 the GPU VAE decode first runs out of memory and retries tiled (256×256); the picture is fine, the log shows an error first.
+- The GPU gate covers llama.cpp and Ollama; LM Studio, Unsloth Studio and other servers load models on their own and are not held back.
+- One model family (Qwen Image 2.1). Other sd.cpp models (Z-Image, Flux) would need their own file sets and defaults.
+- No inpainting masks (the marks go to the model as drawing, which it follows well), no upscaling, no reordering of references by drag, no negative prompt.

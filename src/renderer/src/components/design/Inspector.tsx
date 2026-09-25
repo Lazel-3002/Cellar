@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -531,6 +532,14 @@ function ImageSection({ el, set }: { el: ImageElement; set: (c: Partial<ImageEle
     const refs = paths.length ? (await invoke('attachments:fromPaths', paths.slice(0, 1))).filter((r) => r.kind === 'image') : [];
     if (refs[0]) set({ src: `attachment:${refs[0].id}`, alt: refs[0].name });
   };
+  const navigate = useNavigate();
+  const attachment = el.src?.startsWith('attachment:') ? el.src.slice('attachment:'.length) : null;
+  const latest = useQuery({ queryKey: ['image-latest', attachment], queryFn: () => invoke('image:latestFor', attachment!), enabled: !!attachment, staleTime: 0, refetchOnWindowFocus: true });
+  const openInImage = async () => {
+    if (!attachment) return;
+    const { projectId } = await invoke('image:openFor', attachment, el.alt ?? '');
+    void navigate({ to: '/image/$projectId', params: { projectId } });
+  };
   const crop = el.crop ?? { x: 0, y: 0, w: 1, h: 1 };
   const setCrop = (patch: Partial<ImageCrop>) => set({ crop: { ...crop, ...patch } });
   const filters = el.filters ?? {};
@@ -541,6 +550,16 @@ function ImageSection({ el, set }: { el: ImageElement; set: (c: Partial<ImageEle
         <Button size="sm" variant="outline" className="w-full" onClick={() => void replace()}>
           {el.src ? 'Replace image…' : 'Choose image…'}
         </Button>
+        {attachment && (
+          <Button size="sm" variant="outline" className="w-full" onClick={() => void openInImage()} data-testid="design-open-in-image">
+            Edit in Image…
+          </Button>
+        )}
+        {latest.data && (
+          <Button size="sm" variant="brand" className="w-full" onClick={() => set({ src: `attachment:${latest.data}` })} data-testid="design-use-latest">
+            Use the latest from Image
+          </Button>
+        )}
         <Row>
           <Select value={el.fit ?? 'cover'} onChange={(fit) => set({ fit })} options={[{ value: 'cover', label: 'Fill (crop)' }, { value: 'contain', label: 'Fit' }]} className="w-full min-w-0" disabled={!!el.crop} />
           <NumberField label="Rad" value={el.radius ?? 0} onChange={(radius) => set({ radius: radius || undefined })} min={0} />
