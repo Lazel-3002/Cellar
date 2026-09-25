@@ -1037,6 +1037,7 @@ The user compared two local models by hand (Qwen3.8-35B-A3B-Distill against Qwen
 | Reasoning | Multi-step maths and logic | `generateQuiz` (seeded, exact answers from the M6 solvers); answers compared with `calculate`, so equivalent forms count |
 | Instructions | Format, length, language, "only JSON", word limits | Checks in code |
 | Tool use | One request, a set of tools: right tool, right arguments, no invented tools, no call when none is needed | The calls compared with the expected ones (no tool is run) |
+| Coding | Write a JavaScript function from a precise spec (Roman numerals, CSV with quotes, semver precedence, an LRU cache, topological order, …) | Hidden tests (edge cases included) in a sandboxed process under Node's permission model; every problem's tests are checked against a reference solution in the unit tests |
 | Bug hunting | Real bugs from Cellar's git history ("which line, what goes wrong"), clean snippets that must be left alone, and confident wrong claims to reject | Line range + verdict; false positives cost points |
 | Long tasks | 15–40 steps in a scratch folder with the real Cowork agent (files, commands, a plan) | A checker reads the folder at the end: files, contents, `node` tests passing |
 | Make something | Build a spreadsheet with working formulas, a small web page, a document from notes | Code checks first (the file opens, the formulas compute, the page has what was asked); then the judge scores a rubric, shown as "judged" |
@@ -1051,6 +1052,8 @@ The user compared two local models by hand (Qwen3.8-35B-A3B-Distill against Qwen
 - *Time per task* — median minutes per task, the number that decides whether a model is usable day to day.
 
 **Build order.** 1) runner core, store, Speed + Reasoning + Instructions, leaderboard; 2) Tool use; 3) Bug hunting from git history; 4) Long tasks + Make something on the Cowork agent with folder checkers; 5) judge model; 6) compare view and scheduled runs.
+
+**More questions rather than repeats (2026-09-26).** The user pointed out that repeating the same questions mostly repeats the answers; with two strong models both at 94% on Quick, the benchmark needs more and harder questions to tell them apart. Added: **Coding** (14 problems, 6 in Quick) and **Tool use** (12 cases, 6 in Quick: two lookups in one turn, acting on a search result, recovering from a tool error, a draft that must not be sent, listing before deleting, keeping a JSON file intact but for one value, searching instead of guessing). Models without native tool calling skip Tool use rather than score 0. Next: Bug hunting, harder puzzles, long agent tasks.
 
 **Found along the way (2026-09-26).**
 - *Multi-token prediction.* Qwen3.5/3.6/3.8 GGUFs from the MTP repos carry their own draft layers (`<arch>.nextn_predict_layers = 1`), but Cellar never passed `--spec-type draft-mtp`, so they ran at plain speed. It now does, when the file has the layers and llama.cpp is b10685 or newer (a Load settings switch, on by default; a draft model or the user's own `--spec-type` wins). GGUF summaries carry a version so cached ones are read again. Measured with the Quick benchmark on Qwen3.6-35B-A3B-MTP: 39.7 → 49.9 tok/s, the same 94%.

@@ -33,6 +33,8 @@ export interface Suite {
   tasks(seed: string, mode: BenchMode): BenchTask[];
   /** Measured once per run, whatever the repeats. */
   once?: boolean;
+  /** Whether the model can take this suite at all (Tool use needs native tool calling); skipped otherwise, not scored 0. */
+  supports?: (entry: ModelEntry) => boolean;
 }
 
 /** A task that is one question and a check of the reply. */

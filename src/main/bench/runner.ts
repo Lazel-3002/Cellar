@@ -11,15 +11,17 @@ import { localModels } from '../models/local-index';
 import { getPreset } from '../models/presets';
 import { providers } from '../providers/registry';
 import { addResult, createRun, getRun, listResults, updateRun } from './store';
+import { codingSuite } from './suites/coding';
 import { instructionsSuite } from './suites/instructions';
 import { reasoningSuite } from './suites/reasoning';
 import { speedSuite } from './suites/speed';
+import { toolsSuite } from './suites/tools';
 import type { Suite } from './suites/types';
 
 const log = logger('bench');
 
 /** In the order a run goes through them: Speed first, so the load it measures is a cold one. */
-export const SUITES: Suite[] = [speedSuite, reasoningSuite, instructionsSuite];
+export const SUITES: Suite[] = [speedSuite, reasoningSuite, instructionsSuite, codingSuite, toolsSuite];
 
 const suiteById = (id: BenchSuiteId) => SUITES.find((s) => s.info.id === id);
 
@@ -161,20 +163,22 @@ class BenchRunner {
 
   /**
    * The model as the run should see it. Right after Cellar starts, llama.cpp lists its models before their
-   * headers are read; until then a model looks as if it cannot think, and the thinking switch would not be sent.
+   * headers are read; until then a model looks as if it cannot think or call tools, so the thinking switch
+   * would not be sent and Tool use would be skipped.
    */
   private async readyEntry(run: BenchRun, signal: AbortSignal): Promise<ModelEntry> {
     const until = Date.now() + 90_000;
     for (;;) {
-      const entry = await providers.findModel(run.model);
-      if (!entry) throw new Error(`${run.modelName} is not available right now.`);
       const local = run.model.providerId === providers.llamacpp.id ? localModels.get(run.model.modelId) : undefined;
-      // Each wait below refreshes the model list, so once the header is read this entry is current.
-      if (!local || local.gguf || local.ggufError || Date.now() > until) return entry;
+      if (!local || local.gguf || local.ggufError || Date.now() > until) {
+        // A fresh list: one cached before the header was read would still say "no thinking, no tools".
+        const entry = (await providers.listModels(true)).find((m) => m.ref.providerId === run.model.providerId && m.ref.modelId === run.model.modelId);
+        if (!entry) throw new Error(`${run.modelName} is not available right now.`);
+        return entry;
+      }
       this.setCurrent(run.id, 'Reading the model file…');
       await new Promise((resolve) => setTimeout(resolve, 1000));
       if (signal.aborted) throw signal.reason;
-      await providers.listModels(true);
     }
   }
 
@@ -189,11 +193,18 @@ class BenchRunner {
     const maxTokens = mode === 'quick' ? QUICK_MAX_TOKENS : undefined;
     const extra: Partial<BenchSpeed> = {};
     let done = 0;
+    let total = run.total;
     for (const suiteId of run.settings.suites) {
       const suite = suiteById(suiteId);
       if (!suite) continue;
       const tasks = suite.tasks(seed, mode);
       const repeats = suite.once ? 1 : run.settings.repeats;
+      if (suite.supports && !suite.supports(entry)) {
+        // Not something this model can do (no native tool calling): left out of its score, not counted as 0.
+        total -= tasks.length * repeats;
+        updateRun(runId, { total });
+        continue;
+      }
       for (let repeat = 1; repeat <= repeats; repeat++) {
         for (const task of tasks) {
           if (signal.aborted) throw signal.reason;

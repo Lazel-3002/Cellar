@@ -11,7 +11,7 @@ const mode = z.enum(['quick', 'full']);
 const runRequest = z.object({
   mode: mode.optional(),
   models: z.array(z.object({ providerId: z.string().min(1).max(200), modelId: z.string().min(1).max(1000) })).min(1).max(20),
-  suites: z.array(z.enum(['reasoning', 'instructions', 'speed'])).min(1),
+  suites: z.array(z.enum(['reasoning', 'instructions', 'coding', 'tools', 'speed'])).min(1),
   repeats: z.number().int().min(1).max(5),
   thinking: z.enum(['off', 'on', 'low', 'medium', 'high']),
   seed: z.string().max(80).nullable(),

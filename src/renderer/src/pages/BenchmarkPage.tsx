@@ -18,8 +18,8 @@ import { useUi } from '@/stores/ui';
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const refKey = (ref: ModelRef) => `${ref.providerId}::${ref.modelId}`;
 const pct = (score: number | null | undefined) => (score === null || score === undefined ? '—' : `${Math.round(score * 100)}%`);
-const SUITE_TITLE: Record<BenchSuiteId, string> = { reasoning: 'Reasoning', instructions: 'Instructions', speed: 'Speed' };
-const GRADED: BenchSuiteId[] = ['reasoning', 'instructions'];
+const SUITE_TITLE: Record<BenchSuiteId, string> = { reasoning: 'Reasoning', instructions: 'Instructions', coding: 'Coding', tools: 'Tool use', speed: 'Speed' };
+const GRADED: BenchSuiteId[] = ['reasoning', 'instructions', 'coding', 'tools'];
 
 /** Refetch benchmark queries whenever a run changes. */
 function useBenchEvents(): void {
@@ -124,7 +124,7 @@ function NewRun({ suites }: { suites: BenchSuiteInfo[] }) {
   const chatModels = useMemo(() => models.filter(isChatCapable), [models]);
   const [picked, setPicked] = useState<string[]>([]);
   const [mode, setMode] = useState<BenchMode>('quick');
-  const [chosenSuites, setChosenSuites] = useState<BenchSuiteId[]>(['speed', 'reasoning', 'instructions']);
+  const [chosenSuites, setChosenSuites] = useState<BenchSuiteId[]>(['speed', 'reasoning', 'instructions', 'coding', 'tools']);
   const [repeats, setRepeats] = useState('1');
   const [thinking, setThinking] = useState<ThinkingLevel>('on');
   const [fresh, setFresh] = useState(false);

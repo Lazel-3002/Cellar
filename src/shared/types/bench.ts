@@ -2,7 +2,7 @@
 import type { ThinkingLevel } from './chat';
 import type { ModelRef } from './models';
 
-export type BenchSuiteId = 'reasoning' | 'instructions' | 'speed';
+export type BenchSuiteId = 'reasoning' | 'instructions' | 'coding' | 'tools' | 'speed';
 
 /** Quick: a subset of the Full tasks with a shorter answer limit, for a first look in minutes rather than an hour. */
 export type BenchMode = 'quick' | 'full';
