@@ -11,6 +11,7 @@ import { localModels } from '../models/local-index';
 import { getPreset } from '../models/presets';
 import { providers } from '../providers/registry';
 import { addResult, createRun, getRun, listResults, updateRun } from './store';
+import { bugsSuite } from './suites/bugs';
 import { codingSuite } from './suites/coding';
 import { instructionsSuite } from './suites/instructions';
 import { reasoningSuite } from './suites/reasoning';
@@ -21,7 +22,7 @@ import type { Suite } from './suites/types';
 const log = logger('bench');
 
 /** In the order a run goes through them: Speed first, so the load it measures is a cold one. */
-export const SUITES: Suite[] = [speedSuite, reasoningSuite, instructionsSuite, codingSuite, toolsSuite];
+export const SUITES: Suite[] = [speedSuite, reasoningSuite, instructionsSuite, codingSuite, toolsSuite, bugsSuite];
 
 const suiteById = (id: BenchSuiteId) => SUITES.find((s) => s.info.id === id);
 
