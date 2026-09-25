@@ -40,6 +40,7 @@ import type {
   SendMessageResult,
   ThinkingLevel,
 } from './types/chat';
+import type { BenchLeaderboardRow, BenchMode, BenchResult, BenchRun, BenchRunRequest, BenchSuiteInfo } from './types/bench';
 import type { BrowserBounds, BrowserLoginStatus, BrowserState, BrowserTab } from './types/browser';
 import type { ComputerState, ComputerTestResult, ScreenDisplay } from './types/computer';
 import type { Design, DesignChangedEvent, DesignExportRequest, DesignStartOptions, DesignSummary, DesignVersionSummary, FontSummary } from './types/design';
@@ -501,6 +502,16 @@ export interface IpcInvokeMap {
   /** Rewrites a prompt with a chat model on the CPU. */
   'image:improve': Handler<[input: { prompt: string; edit: boolean; refs: number; marked: boolean; model?: ModelRef }], string>;
 
+  /** Benchmark: suites, runs (one model each) with every result, and the leaderboard. */
+  'bench:suites': Handler<[], BenchSuiteInfo[]>;
+  /** Queues one run per model; returns their ids. */
+  'bench:start': Handler<[request: BenchRunRequest], string[]>;
+  'bench:cancel': Handler<[runId: string], void>;
+  'bench:runs': Handler<[], BenchRun[]>;
+  'bench:run': Handler<[runId: string], { run: BenchRun; results: BenchResult[] }>;
+  'bench:leaderboard': Handler<[mode?: BenchMode], BenchLeaderboardRow[]>;
+  'bench:delete': Handler<[runId: string], void>;
+
   /** Study: the shelf of books. */
   'study:list': Handler<[], BookSummary[]>;
   /** Adds PDFs to the shelf (a file already there opens the existing book); returns each book's latest chat. */
@@ -574,6 +585,7 @@ export interface IpcEventMap {
   'image:changed': ImageChangedEvent;
   'image:job': ImageJob;
   'image:progress': ImageDownloadProgress;
+  'bench:changed': { runId: string };
   'update:changed': AppUpdateState;
 }
 
@@ -839,6 +851,13 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'image:cancel': true,
   'image:jobs': true,
   'image:improve': true,
+  'bench:suites': true,
+  'bench:start': true,
+  'bench:cancel': true,
+  'bench:runs': true,
+  'bench:run': true,
+  'bench:leaderboard': true,
+  'bench:delete': true,
   'study:list': true,
   'study:import': true,
   'study:open': true,
@@ -895,6 +914,7 @@ const eventChannelFlags: Record<EventChannel, true> = {
   'image:changed': true,
   'image:job': true,
   'image:progress': true,
+  'bench:changed': true,
   'update:changed': true,
 };
 

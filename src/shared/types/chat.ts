@@ -26,6 +26,8 @@ export interface GenerationStats {
   totalMs?: number;
   reasoningMs?: number;
   tokensPerSecond?: number;
+  /** How fast the prompt was read, when the server reports it (llama.cpp, Ollama). */
+  promptTokensPerSecond?: number;
   promptTokens?: number;
   completionTokens?: number;
   stopReason?: string;

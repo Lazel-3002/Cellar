@@ -388,4 +388,37 @@ export const migrations: string[] = [
   );
   CREATE INDEX image_projects_updated ON image_projects(updated_at DESC);
   `,
+  /* 14: Benchmark — runs (one model each) and every task result with its transcript */ `
+  CREATE TABLE bench_runs (
+    id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    settings TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    finished_at INTEGER
+  );
+  CREATE INDEX bench_runs_created ON bench_runs(created_at DESC);
+
+  CREATE TABLE bench_results (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES bench_runs(id) ON DELETE CASCADE,
+    suite TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    repeat INTEGER NOT NULL,
+    passed INTEGER NOT NULL,
+    score REAL,
+    seconds REAL NOT NULL,
+    metrics TEXT NOT NULL,
+    detail TEXT NOT NULL
+  );
+  CREATE INDEX bench_results_run ON bench_results(run_id);
+  `,
 ];

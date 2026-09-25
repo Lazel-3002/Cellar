@@ -349,6 +349,7 @@ export async function* parseOllamaChatStream(body: ReadableStream<Uint8Array>): 
           promptTokens: line.prompt_eval_count,
           completionTokens: line.eval_count,
           tokensPerSecond: line.eval_count && line.eval_duration ? line.eval_count / (line.eval_duration / 1e9) : undefined,
+          promptTokensPerSecond: line.prompt_eval_count && line.prompt_eval_duration ? line.prompt_eval_count / (line.prompt_eval_duration / 1e9) : undefined,
           // Prompt processing time, excluding model load: the closest equivalent of time-to-first-token.
           ttftMs: line.prompt_eval_duration ? line.prompt_eval_duration / 1e6 : undefined,
         },

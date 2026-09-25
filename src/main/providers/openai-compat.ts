@@ -112,7 +112,7 @@ interface ChatChunk {
     finish_reason?: string | null;
   }>;
   usage?: { prompt_tokens?: number; completion_tokens?: number };
-  timings?: { prompt_n?: number; predicted_n?: number; predicted_per_second?: number; prompt_ms?: number; cache_n?: number };
+  timings?: { prompt_n?: number; predicted_n?: number; predicted_per_second?: number; prompt_per_second?: number; prompt_ms?: number; cache_n?: number };
 }
 
 export async function* streamChatCompletion(opts: StreamChatOptions): AsyncGenerator<StreamEvent> {
@@ -173,6 +173,7 @@ export async function* streamChatCompletion(opts: StreamChatOptions): AsyncGener
           promptTokens: chunk.timings.prompt_n !== undefined ? chunk.timings.prompt_n + (chunk.timings.cache_n ?? 0) : undefined,
           completionTokens: chunk.timings.predicted_n,
           tokensPerSecond: chunk.timings.predicted_per_second,
+          promptTokensPerSecond: chunk.timings.prompt_per_second,
         },
       };
     }

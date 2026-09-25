@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, shell } from 'electron';
 import { z } from 'zod';
 import type { AppInfo } from '@shared/ipc-contract';
 import { Workspace } from '../agent/workspace';
+import { registerBenchHandlers } from '../bench/ipc';
 import { registerBrowserHandlers } from '../browser/ipc';
 import { registerChangesHandlers } from '../code/changes';
 import { registerComputerHandlers } from '../computer/ipc';
@@ -378,4 +379,5 @@ export function registerIpcHandlers(): void {
   registerMathHandlers();
   registerStudyHandlers();
   registerImageHandlers();
+  registerBenchHandlers();
 }
