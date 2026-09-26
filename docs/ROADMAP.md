@@ -1058,3 +1058,13 @@ The user compared two local models by hand (Qwen3.8-35B-A3B-Distill against Qwen
 **Found along the way (2026-09-26).**
 - *Multi-token prediction.* Qwen3.5/3.6/3.8 GGUFs from the MTP repos carry their own draft layers (`<arch>.nextn_predict_layers = 1`), but Cellar never passed `--spec-type draft-mtp`, so they ran at plain speed. It now does, when the file has the layers and llama.cpp is b10685 or newer (a Load settings switch, on by default; a draft model or the user's own `--spec-type` wins). GGUF summaries carry a version so cached ones are read again. Measured with the Quick benchmark on Qwen3.6-35B-A3B-MTP: 39.7 → 49.9 tok/s, the same 94%.
 - *First Quick results (thinking on, the user's preset):* Qwen3.6-35B-A3B-MTP 94% in ~12 min (~26K tokens); Qwen3.8-35B-A3B-Distill 94% in 4.4 min (8.6K tokens, reasoning in a few hundred characters where Qwen3.5-9B spent 40,000 on √196). Single runs: each model failed a different task than on its previous run, which is what repeats are for.
+- *Full results, 2026-09-26 (thinking on, the user's preset, MTP on, one pass each):*
+
+  | | Qwen3.6-35B-A3B-MTP | Qwen3.8-35B-A3B-Distill |
+  |---|---|---|
+  | Coding (14) | **14/14** | 10/14 — CSV kept the quotes, semver said 1.0.0 = 2.0.0, a double space in number words, slug ignored the "ı → i" rule |
+  | Tool use (12) | **12/12** | **12/12** |
+  | Bug hunting (18) | 15/18 — two answers ran past 16,384 tokens (the scheduler's stale rows, the `/g` regex); missed the stale model list | 16/18 — found the regex bug but left out the ANSWER line; missed the stale model list |
+  | Time for these three suites | ~56 min | ~20 min |
+
+  Both rejected the wrong claims from the review that started all this (the Distill model's own). Both missed the stale-model-list bug (`modelList.cached()` after waiting for the header). Qwen3.6 is the stronger coder; the Distill model is about three times faster at a similar level elsewhere.
