@@ -165,13 +165,13 @@
     "semantic_hash": ""
   },
   "src/main/models/gguf.ts": {
-    "mtime": 1789305556.3352711,
-    "ast_hash": "eadaede342f831cd5e6f00741387db71",
+    "mtime": 1790375712.7678735,
+    "ast_hash": "2d409d5581a0c6185c90a95e81c507a5",
     "semantic_hash": ""
   },
   "src/main/models/local-index.ts": {
-    "mtime": 1789306859.7797973,
-    "ast_hash": "f31831a80316e5c8cf1fc84488bc4678",
+    "mtime": 1790375712.7678735,
+    "ast_hash": "75bdf9c51d32ce27e97de17e90a817f3",
     "semantic_hash": ""
   },
   "src/main/models/memory-estimate.ts": {
@@ -190,13 +190,13 @@
     "semantic_hash": ""
   },
   "src/main/providers/llamacpp/args.ts": {
-    "mtime": 1789423532.2697196,
-    "ast_hash": "8205af8a558f6001b57ede3a0920c54b",
+    "mtime": 1790375777.1079524,
+    "ast_hash": "8dccf5befefa9a3497c895d471eaa687",
     "semantic_hash": ""
   },
   "src/main/providers/llamacpp/engine.ts": {
-    "mtime": 1790365437.0012841,
-    "ast_hash": "9122c056d3b34f077d71a072cdd40bda",
+    "mtime": 1790375688.2904534,
+    "ast_hash": "5d5dac6dbc93462a2b417e5823262ae3",
     "semantic_hash": ""
   },
   "src/main/providers/llamacpp/log-parser.ts": {
@@ -330,8 +330,8 @@
     "semantic_hash": ""
   },
   "src/renderer/src/components/models/LoadSettingsDialog.tsx": {
-    "mtime": 1789309831.4445934,
-    "ast_hash": "ca15c849b404938dcfae27371f350c0c",
+    "mtime": 1790375688.2914534,
+    "ast_hash": "800ab1bd63692801228c958d8d9e4ee6",
     "semantic_hash": ""
   },
   "src/renderer/src/components/models/bits.tsx": {
@@ -490,8 +490,8 @@
     "semantic_hash": ""
   },
   "src/shared/types/models.ts": {
-    "mtime": 1790365437.012303,
-    "ast_hash": "8d0a632223f1a59f2ec4835aa7cf34b0",
+    "mtime": 1790375712.7678735,
+    "ast_hash": "51690635e6de7450f599e113f03f97e5",
     "semantic_hash": ""
   },
   "src/shared/types/providers.ts": {
@@ -530,8 +530,8 @@
     "semantic_hash": ""
   },
   "tests/unit/llamacpp.test.ts": {
-    "mtime": 1789750389.6510227,
-    "ast_hash": "0dd8438de4af453f54fcdd0ee5bfdbc6",
+    "mtime": 1790375737.5295084,
+    "ast_hash": "af06127aebe4de96e7319c2c6c2b656a",
     "semantic_hash": ""
   },
   "tests/unit/models.test.ts": {
@@ -720,8 +720,8 @@
     "semantic_hash": ""
   },
   "docs/ROADMAP.md": {
-    "mtime": 1790374345.7246203,
-    "ast_hash": "ffb0281a57c5dad0a8d4a6689b6a5422",
+    "mtime": 1790383287.601246,
+    "ast_hash": "6d29937820c50cdb375eda02c1121a3d",
     "semantic_hash": ""
   },
   "scripts/code-smoke.mjs": {
@@ -1990,8 +1990,8 @@
     "semantic_hash": ""
   },
   "scripts/bench-smoke.mjs": {
-    "mtime": 1790374610.2745159,
-    "ast_hash": "f5f6d9bd414802544dcf4da8eafa65d4",
+    "mtime": 1790376579.7083428,
+    "ast_hash": "7a9bccad904695686a5e0dd5fd452477",
     "semantic_hash": ""
   },
   "src/main/bench/grading.ts": {
@@ -2000,8 +2000,8 @@
     "semantic_hash": ""
   },
   "src/main/bench/ipc.ts": {
-    "mtime": 1790374515.536951,
-    "ast_hash": "f19c0b31179c387c65d869f7735d69cd",
+    "mtime": 1790378740.2801263,
+    "ast_hash": "db2b9e7ca7ddf0a98659df2ec3ad49a8",
     "semantic_hash": ""
   },
   "src/main/bench/model.ts": {
@@ -2010,8 +2010,8 @@
     "semantic_hash": ""
   },
   "src/main/bench/runner.ts": {
-    "mtime": 1790375425.1302836,
-    "ast_hash": "1bf223568de2c756ea3b35b90d803f18",
+    "mtime": 1790378740.2791278,
+    "ast_hash": "d7834e41cdf8f2b477ec884b49069280",
     "semantic_hash": ""
   },
   "src/main/bench/store.ts": {
@@ -2035,23 +2035,63 @@
     "semantic_hash": ""
   },
   "src/main/bench/suites/types.ts": {
-    "mtime": 1790374502.8353007,
-    "ast_hash": "b4bf70073581d28ff43979b13359f214",
+    "mtime": 1790378134.660562,
+    "ast_hash": "822c6b6eed1d2b6fa1526f02c52997d8",
     "semantic_hash": ""
   },
   "src/renderer/src/pages/BenchmarkPage.tsx": {
-    "mtime": 1790374558.370205,
-    "ast_hash": "0538c4287a56ec830e81eeb7712d5f18",
+    "mtime": 1790378740.281629,
+    "ast_hash": "0399c6185710f930017402187aba9b7d",
     "semantic_hash": ""
   },
   "src/shared/types/bench.ts": {
-    "mtime": 1790374502.8353007,
-    "ast_hash": "46a837ee23c1118c05cb948182f57219",
+    "mtime": 1790378740.2791278,
+    "ast_hash": "bade686db0d737b473b812aec11efbd2",
     "semantic_hash": ""
   },
   "tests/unit/bench.test.ts": {
     "mtime": 1790374529.657079,
     "ast_hash": "fea5bca81f598414629bd3b33d9dbfcb",
+    "semantic_hash": ""
+  },
+  "src/main/bench/sandbox.ts": {
+    "mtime": 1790377962.7669277,
+    "ast_hash": "06e93453f2360c73c71f40e074a91b4b",
+    "semantic_hash": ""
+  },
+  "src/main/bench/suites/bugs.ts": {
+    "mtime": 1790378719.3927815,
+    "ast_hash": "858f673fe73cbb7dce039fff7f9a0f6c",
+    "semantic_hash": ""
+  },
+  "src/main/bench/suites/coding-problems.ts": {
+    "mtime": 1790378005.3616376,
+    "ast_hash": "fbfa65839327eb94480b025897791faa",
+    "semantic_hash": ""
+  },
+  "src/main/bench/suites/coding.ts": {
+    "mtime": 1790378024.5485415,
+    "ast_hash": "2c66b1fcb4ea88288d704ef57aa411f2",
+    "semantic_hash": ""
+  },
+  "src/main/bench/suites/tools.ts": {
+    "mtime": 1790378134.6595628,
+    "ast_hash": "2f24ed0eb8fa7fb0cbe9b88f76bd8271",
+    "semantic_hash": ""
+  },
+  "tests/unit/bench-bugs.test.ts": {
+    "mtime": 1790378790.1541555,
+    "ast_hash": "24fc7847e9b03cb28c810346c74d5ac2",
+    "semantic_hash": ""
+  },
+  "tests/unit/bench-coding.test.ts": {
+    "mtime": 1790378060.9630642,
+    "ast_hash": "871eda8cd2c50a51ef99e9e33546f86f",
+    "semantic_hash": ""
+  },
+  "tests/unit/bench-tools.test.ts": {
+    "mtime": 1790378171.9298637,
+    "ast_hash": "66bcc868672937533df30711d6bbe3fa",
     "semantic_hash": ""
   }
 }
