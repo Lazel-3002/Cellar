@@ -3,6 +3,7 @@ import { generateQuiz } from '../../src/shared/math/quiz';
 import { finalAnswer, gradeMath, Rng, sameValues, unlatex, valuesOf, wordCount } from '../../src/main/bench/grading';
 import { INSTRUCTION_CHECKS } from '../../src/main/bench/suites/instructions';
 import { gradeSeating, reasoningSuite, seatingPuzzle } from '../../src/main/bench/suites/reasoning';
+import { LOOP_REPEATS, LoopGuard, loopVerdict } from '../../src/main/bench/model';
 import { summarize } from '../../src/main/bench/runner';
 import type { BenchResult } from '../../src/shared/types/bench';
 
@@ -196,5 +197,26 @@ describe('run summary', () => {
     expect(summary.overall).toBeCloseTo((0.75 + 0) / 2);
     expect(summary.speed.tokensPerSecond).toBe(45);
     expect(summary.speed.loadMs).toBe(1200);
+  });
+});
+
+describe('loop guard', () => {
+  it('flags a long line that repeats, even when it arrives in pieces', () => {
+    const guard = new LoopGuard();
+    const line = 'Example the quote case okay.';
+    let hit;
+    for (let i = 0; i < LOOP_REPEATS && !hit; i++) {
+      hit = guard.push('Example the quote ') ?? guard.push('case okay.\n');
+    }
+    expect(hit).toEqual({ line, count: LOOP_REPEATS });
+    expect(loopVerdict(hit!)).toContain(`repeated ${LOOP_REPEATS} times`);
+  });
+
+  it('ignores short lines and lines that differ', () => {
+    const guard = new LoopGuard();
+    for (let i = 0; i < 200; i++) {
+      expect(guard.push('}\n')).toBeUndefined();
+      expect(guard.push(`Check case number ${i} against the rule.\n`)).toBeUndefined();
+    }
   });
 });

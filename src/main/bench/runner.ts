@@ -37,7 +37,7 @@ export const seedFor = (seed: string | null) => seed ?? `v${BENCH_VERSION}`;
 export function thinkingFor(entry: ModelEntry, wanted: ThinkingLevel): ThinkingLevel {
   if (entry.reasoningStyle === 'none') return 'off';
   if (wanted === 'off') return 'off';
-  return entry.reasoningStyle === 'effort' ? (wanted === 'on' ? 'medium' : wanted) : 'on';
+  return entry.reasoningStyle === 'effort' || entry.reasoningStyle === 'effort-off' ? (wanted === 'on' ? 'medium' : wanted) : 'on';
 }
 
 const SAMPLING_KEYS = ['temperature', 'topK', 'topP', 'minP', 'repeatPenalty', 'presencePenalty', 'frequencyPenalty', 'dryMultiplier', 'xtcProbability', 'xtcThreshold', 'seed'] as const;

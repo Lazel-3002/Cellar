@@ -81,6 +81,11 @@ export function thinkingBody(style: ReasoningStyle, level: ThinkingLevel, flavor
   if (style === 'toggle') {
     return { chat_template_kwargs: { enable_thinking: level !== 'off' } };
   }
+  if (style === 'effort-off') {
+    // Strata: off is enable_thinking=false; the other levels are reasoning_effort ("on" means medium).
+    if (level === 'off') return { chat_template_kwargs: { enable_thinking: false } };
+    return { reasoning_effort: level === 'on' ? 'medium' : level };
+  }
   if (style === 'effort') {
     const effort = level === 'off' ? 'low' : level === 'on' ? 'medium' : level;
     return flavor === 'llamacpp' || flavor === 'unsloth'
@@ -213,7 +218,9 @@ export function guessCapabilitiesFromName(id: string): { capabilities: ModelCapa
   const embedding = /embed|bge|e5-|nomic-embed|gte-|minilm/.test(n);
   const vision = /vl\b|vl-|vision|llava|gemma-?3|gemma-?4|pixtral|minicpm-v|moondream|qwen2\.5-omni|qwen3-vl|mmproj/.test(n);
   let reasoningStyle: ReasoningStyle = 'none';
-  if (/gpt-oss/.test(n)) reasoningStyle = 'effort';
+  // Strata (Qwen3.8-Flash-Next) takes reasoning_effort low / medium / high, not just on or off.
+  if (/flash-next/.test(n)) reasoningStyle = 'effort-off';
+  else if (/gpt-oss/.test(n)) reasoningStyle = 'effort';
   else if (/qwen3|qwen-3|hunyuan|glm-4\.5|glm-4\.6|smollm3/.test(n) && !/instruct-2507|thinking-2507/.test(n)) reasoningStyle = 'toggle';
   else if (/r1|thinking|qwq|magistral|phi-4-reasoning|reasoning/.test(n)) reasoningStyle = 'always';
   return {

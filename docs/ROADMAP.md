@@ -1068,3 +1068,19 @@ The user compared two local models by hand (Qwen3.8-35B-A3B-Distill against Qwen
   | Time for these three suites | ~56 min | ~20 min |
 
   Both rejected the wrong claims from the review that started all this (the Distill model's own). Both missed the stale-model-list bug (`modelList.cached()` after waiting for the header). Qwen3.6 is the stronger coder; the Distill model is about three times faster at a similar level elsewhere.
+
+**Strata and Qwen3.8-Flash-Next (2026-10-07).** Strata (an inference engine for the 125B Qwen3.8-Flash-Next-Coder on a consumer GPU, IQ1_M, 32K context, MTP) serves an OpenAI-compatible API on `http://127.0.0.1:8080/v1`, so it works as a custom connection with no new provider. Native tool calls and `reasoning_content` come through unchanged. A Cowork task (read notes, write `summary.md`, build an `.xlsx`) finished in 92 s. RTX 5060 8 GB, 32 GB RAM (about 30 GB used): 24–32 tok/s, faster on code.
+- *Thinking levels.* Strata takes `reasoning_effort` low / medium / high and `enable_thinking: false`. Cellar guessed `toggle` from the name, so only On/Off showed. A new `effort-off` style (picked for model ids containing `flash-next`) offers Off / Low / Medium / High: Off sends `enable_thinking: false`, the rest send `reasoning_effort` ("on" in the benchmark means medium).
+- *Loop guard.* At high thinking the model fell into repetition loops (one line repeated 250–770 times until the 16,384-token cap, 450–690 s per task). The benchmark now stops a task whose reasoning repeats one line of 20+ characters 30 times and marks it failed ("Stuck in a loop…"), then moves on. It only watches reasoning, not the final answer.
+- *Results (Full, one pass each, Strata's own sampling defaults unless noted):*
+
+  | | Coding (14) | Time | Tool use (12) |
+  |---|---|---|---|
+  | High, no penalties | 10/14 — four loops hit the token cap | 50 min | 10/12 |
+  | Medium, no penalties | – | – | 10/12 |
+  | Off, temp 0.6 / top-p 0.95 / min-p 0.05 / presence 1 / repeat 1.05 | 12/14 — CSV `","` edge case, sliding window | 3 min | 10/12 (picked a wrong tool once) |
+  | Low, same sampling | **13/14** — a `const` reassigned in the duration parser | 19 min | 11/12 |
+
+  The Tool use misses are the same every time: it translates "Good morning" as "Good Morgen" (probably the 1-bit quant) and sometimes searches twice where the grader wants one. With the sampling above no loop appeared (most repeats of one line: 7), and the loop guard never fired. Compared with the 35B models: Qwen3.6 14/14 and Distill 10/14 on Coding, both 12/12 on Tool use.
+- *Where the sampling lives.* It is in Strata's run config (`sampling` block), because for a custom connection Cellar sends only temperature, top-p, max tokens, seed, presence and frequency penalty. Top-k, min-p and repeat penalty are not sent (Strata names the last `repetition_penalty`). Sending them to custom connections is not done yet.
+- *Not done:* Bug hunting on Strata, images (Strata's vision is off in this setup, and Cellar's name guess says no vision), and the Design page with this model.

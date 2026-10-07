@@ -348,7 +348,7 @@ class Scheduler {
       // Continue with the model the conversation was using, falling back to whatever is available.
       const previous = chat.getConversation(spec.conversationId).conversation.model ?? null;
       const entry = await this.pickModel({ ...task, model: task.model ?? previous }).catch(() => this.pickModel({ ...task, model: null }));
-      await chat.send({ conversationId: spec.conversationId, content: request, attachmentIds: [], model: entry.ref, thinking: entry.reasoningStyle === 'effort' ? 'medium' : entry.reasoningStyle === 'none' ? 'off' : 'on' });
+      await chat.send({ conversationId: spec.conversationId, content: request, attachmentIds: [], model: entry.ref, thinking: entry.reasoningStyle === 'effort' || entry.reasoningStyle === 'effort-off' ? 'medium' : entry.reasoningStyle === 'none' ? 'off' : 'on' });
       this.active.set(spec.conversationId, runId);
       log.info(`reminder "${task.name}" fired (${trigger})`, entry.displayName);
       this.changed();
@@ -390,7 +390,7 @@ class Scheduler {
         content: task.prompt,
         attachmentIds: [],
         model: entry.ref,
-        thinking: entry.reasoningStyle === 'effort' ? 'medium' : entry.reasoningStyle === 'none' ? 'off' : 'on',
+        thinking: entry.reasoningStyle === 'effort' || entry.reasoningStyle === 'effort-off' ? 'medium' : entry.reasoningStyle === 'none' ? 'off' : 'on',
         projectId: task.projectId,
         title: `${task.name} · ${date}`,
         ...(task.kind === 'task' ? { task: { folder: task.folder, permissionMode: task.permissionMode, allowCommands: task.allowCommands } } : {}),

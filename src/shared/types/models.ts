@@ -18,10 +18,11 @@ export interface ModelCapabilities {
  * How a model's thinking can be controlled.
  * - toggle: chat template accepts enable_thinking
  * - effort: chat template accepts reasoning_effort (low/medium/high)
+ * - effort-off: like effort, and thinking can also be switched off completely (Strata)
  * - always: model always thinks (e.g. <think> baked into the template)
  * - none: no reasoning support detected
  */
-export type ReasoningStyle = 'none' | 'toggle' | 'effort' | 'always';
+export type ReasoningStyle = 'none' | 'toggle' | 'effort' | 'effort-off' | 'always';
 
 export type ModelSource = 'cellar' | 'hf-cache' | 'lmstudio' | 'folder' | 'remote';
 

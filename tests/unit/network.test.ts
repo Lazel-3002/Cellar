@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StreamEvent } from '../../src/shared/types/chat';
 import { ChecksumError, downloadFile } from '../../src/main/lib/download';
-import { streamChatCompletion } from '../../src/main/providers/openai-compat';
+import { guessCapabilitiesFromName, streamChatCompletion, thinkingBody } from '../../src/main/providers/openai-compat';
 
 const payload = Buffer.alloc(256 * 1024);
 for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
@@ -107,5 +107,21 @@ describe('streamChatCompletion', () => {
       }
     };
     await expect(run()).rejects.toThrow('model not loaded');
+  });
+});
+
+describe('thinking levels for Strata', () => {
+  it('treats Qwen3.8-Flash-Next as an effort model and sends reasoning_effort', () => {
+    const guess = guessCapabilitiesFromName('qwen3.8-flash-next-coder-iq1_m');
+    expect(guess.reasoningStyle).toBe('effort-off');
+    expect(guess.capabilities.reasoning).toBe(true);
+    expect(thinkingBody(guess.reasoningStyle, 'low', 'generic')).toEqual({ reasoning_effort: 'low' });
+    expect(thinkingBody(guess.reasoningStyle, 'high', 'generic')).toEqual({ reasoning_effort: 'high' });
+    expect(thinkingBody(guess.reasoningStyle, 'on', 'generic')).toEqual({ reasoning_effort: 'medium' });
+    expect(thinkingBody(guess.reasoningStyle, 'off', 'generic')).toEqual({ chat_template_kwargs: { enable_thinking: false } });
+  });
+
+  it('keeps on/off for other Qwen3 models', () => {
+    expect(guessCapabilitiesFromName('qwen3.6-35b-a3b').reasoningStyle).toBe('toggle');
   });
 });

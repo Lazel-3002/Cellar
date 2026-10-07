@@ -5,7 +5,7 @@
  */
 import { calculate } from '@shared/math/calc';
 import type { ProviderMessage, ToolSchema } from '../../providers/types';
-import { ask, TIME_LIMIT_MS } from '../model';
+import { ask, loopVerdict, TIME_LIMIT_MS } from '../model';
 import type { BenchTask, Suite } from './types';
 
 const str = (description: string) => ({ type: 'string', description });
@@ -219,6 +219,7 @@ function toolTask(c: ToolCase): BenchTask {
       const answer = await ask(ctx.entry, messages, { thinking: ctx.thinking, maxTokens, tools: BENCH_TOOLS, signal: ctx.signal });
       const detailBase = { prompt, reasoning: answer.reasoning || undefined };
       const output = [answer.text, ...answer.toolCalls.map((t) => `→ ${t.name}(${t.arguments})`)].filter(Boolean).join('\n');
+      if (answer.loop) return { passed: false, score: 0, answer, detail: { ...detailBase, output, verdict: loopVerdict(answer.loop) } };
       if (answer.timedOut) return { passed: false, score: 0, answer, detail: { ...detailBase, output, verdict: `Ran out of time (${TIME_LIMIT_MS / 60_000} minutes).` } };
       const calls: Call[] = [];
       for (const t of answer.toolCalls) {

@@ -1,7 +1,7 @@
 import type { BenchMode, BenchResultDetail, BenchSpeed, BenchSuiteInfo } from '@shared/types/bench';
 import type { ThinkingLevel } from '@shared/types/chat';
 import type { ModelEntry } from '@shared/types/models';
-import { ask, TIME_LIMIT_MS, type Answer } from '../model';
+import { ask, loopVerdict, TIME_LIMIT_MS, type Answer } from '../model';
 
 export interface TaskContext {
   entry: ModelEntry;
@@ -55,6 +55,7 @@ export function questionTask(spec: {
       const maxTokens = Math.min(spec.maxTokens ?? 16_384, ctx.maxTokens ?? Infinity);
       const answer = await ask(ctx.entry, messages, { thinking: ctx.thinking, maxTokens, signal: ctx.signal });
       const detail = { prompt: spec.prompt, output: answer.text, reasoning: answer.reasoning || undefined, expected: spec.expected };
+      if (answer.loop) return { passed: false, score: 0, answer, detail: { ...detail, verdict: loopVerdict(answer.loop) } };
       if (answer.timedOut) {
         // Out of time is a fail, even if an answer happens to be in what was written so far.
         return { passed: false, score: 0, answer, detail: { ...detail, verdict: `Ran out of time (${TIME_LIMIT_MS / 60_000} minutes) while ${answer.text.trim() ? 'answering' : 'still thinking'}.` } };

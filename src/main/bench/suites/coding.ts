@@ -1,5 +1,5 @@
 /** Coding: the model writes a JavaScript function; it passes when every hidden test passes in the sandbox. */
-import { ask, TIME_LIMIT_MS } from '../model';
+import { ask, loopVerdict, TIME_LIMIT_MS } from '../model';
 import { extractCode, runCode, type CodeTest } from '../sandbox';
 import { CODING_PROBLEMS, type CodingProblem } from './coding-problems';
 import type { BenchTask, Suite } from './types';
@@ -47,6 +47,7 @@ function codingTask(p: CodingProblem): BenchTask {
       const answer = await ask(ctx.entry, [{ role: 'user', content: prompt }], { thinking: ctx.thinking, maxTokens, signal: ctx.signal });
       const code = extractCode(answer.text);
       const detail = { prompt, output: answer.text, reasoning: answer.reasoning || undefined, expected: `${p.tests.length} hidden tests` };
+      if (answer.loop) return { passed: false, score: 0, answer, detail: { ...detail, verdict: loopVerdict(answer.loop) } };
       if (answer.timedOut) return { passed: false, score: 0, answer, detail: { ...detail, verdict: `Ran out of time (${TIME_LIMIT_MS / 60_000} minutes).` } };
       const graded = await gradeCode(p, answer.text.trim() ? code : '');
       const cutOff = answer.stopReason === 'length' ? `Hit the ${maxTokens.toLocaleString('en-US')}-token limit. ` : '';

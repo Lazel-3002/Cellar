@@ -150,6 +150,7 @@ export function useSelectedModel(): { model: ModelEntry | null; models: ModelEnt
 
 export function thinkingOptions(style: ReasoningStyle): Array<{ value: ThinkingLevel; label: string }> {
   if (style === 'toggle') return [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }];
+  if (style === 'effort-off') return [{ value: 'off', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }];
   if (style === 'effort') return [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }];
   return [];
 }
