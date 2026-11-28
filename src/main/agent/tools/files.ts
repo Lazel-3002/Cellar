@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, extname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { formatBytes } from '../../lib/util';
 import { DOCUMENT_EXTENSIONS, extractDocumentText } from '../documents';
@@ -177,26 +177,37 @@ export const writeFileTool = defineTool({
 
 const count = (haystack: string, needle: string) => (needle ? haystack.split(needle).length - 1 : 0);
 
-async function planEdit(args: { path: string; old_string: string; new_string: string; replace_all?: boolean }, ctx: ToolContext) {
-  const abs = await ctx.workspace.resolve(args.path);
-  const rel = ctx.workspace.relative(abs);
-  if (!args.old_string) throw new ToolError('old_string is empty. To create a file use write_file.');
-  if (args.old_string === args.new_string) throw new ToolError('old_string and new_string are the same, so there is nothing to change.');
-  const text = await readTextFile(abs, rel);
-  let oldText = args.old_string;
-  let newText = args.new_string;
+interface EditSpec {
+  old_string: string;
+  new_string: string;
+  replace_all?: boolean;
+}
+
+/** One exact-text replacement on `text`; `label` ("Edit 3: ") says which one of several failed. */
+function replaceText(text: string, edit: EditSpec, rel: string, label = '') {
+  if (!edit.old_string) throw new ToolError(`${label}old_string is empty. To create a file use write_file.`);
+  if (edit.old_string === edit.new_string) throw new ToolError(`${label}old_string and new_string are the same, so there is nothing to change.`);
+  let oldText = edit.old_string;
+  let newText = edit.new_string;
   let matches = count(text, oldText);
   if (matches === 0 && text.includes('\r\n') && !oldText.includes('\r\n')) {
     oldText = oldText.replace(/\n/g, '\r\n');
     newText = newText.replace(/\r?\n/g, '\r\n');
     matches = count(text, oldText);
   }
-  if (matches === 0) throw new ToolError(`old_string was not found in ${rel}. Read the file again and copy the exact text, including spaces and line breaks.`);
-  if (matches > 1 && !args.replace_all) {
-    throw new ToolError(`old_string appears ${matches} times in ${rel}. Include more of the surrounding text so it is unique, or set replace_all to true.`);
+  if (matches === 0) throw new ToolError(`${label}old_string was not found in ${rel}. Read the file again and copy the exact text, including spaces and line breaks.`);
+  if (matches > 1 && !edit.replace_all) {
+    throw new ToolError(`${label}old_string appears ${matches} times in ${rel}. Include more of the surrounding text so it is unique, or set replace_all to true.`);
   }
-  const next = args.replace_all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
-  return { abs, rel, next, matches: args.replace_all ? matches : 1 };
+  const next = edit.replace_all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
+  return { next, matches: edit.replace_all ? matches : 1 };
+}
+
+async function planEdit(args: { path: string } & EditSpec, ctx: ToolContext) {
+  const abs = await ctx.workspace.resolve(args.path);
+  const rel = ctx.workspace.relative(abs);
+  const text = await readTextFile(abs, rel);
+  return { abs, rel, ...replaceText(text, args, rel) };
 }
 
 export const editFileTool = defineTool({
@@ -220,6 +231,130 @@ export const editFileTool = defineTool({
     ctx.recordFile({ absolutePath: plan.abs, action: 'modified', tool: 'edit_file', bytes: Buffer.byteLength(plan.next) });
     const problems = (await ctx.afterChange?.(plan.abs)) ?? '';
     return `Edited ${plan.rel} (${plan.matches} replacement${plan.matches === 1 ? '' : 's'}).${problems}`;
+  },
+});
+
+const editSpec = z.object({
+  old_string: z.string().describe('The exact text to replace.'),
+  new_string: z.string().describe('The replacement text.'),
+  replace_all: z.boolean().optional().describe('Replace every occurrence instead of exactly one.'),
+});
+
+/** Applies the edits one after another to the text, so a later one sees the result of an earlier one. Nothing is written if any fails. */
+async function planMultiEdit(args: { path: string; edits: EditSpec[] }, ctx: ToolContext) {
+  const abs = await ctx.workspace.resolve(args.path);
+  const rel = ctx.workspace.relative(abs);
+  let text = await readTextFile(abs, rel);
+  let replacements = 0;
+  args.edits.forEach((edit, i) => {
+    const done = replaceText(text, edit, rel, args.edits.length > 1 ? `Edit ${i + 1} of ${args.edits.length}: ` : '');
+    text = done.next;
+    replacements += done.matches;
+  });
+  return { abs, rel, next: text, replacements };
+}
+
+export const multiEditTool = defineTool({
+  name: 'multi_edit',
+  description:
+    'Make several changes to one existing text file in a single call. The edits run in order (each one sees the result of the one before) and either all apply or none do. Prefer this to repeated edit_file calls on the same file. Each old_string must match exactly and be unique unless replace_all is true.',
+  category: 'edit',
+  input: z.object({
+    path: z.string().describe('File path relative to the working folder.'),
+    edits: z.array(editSpec).min(1).max(50).describe('The replacements, in the order to apply them.'),
+  }),
+  async approval(args, ctx) {
+    const plan = await planMultiEdit(args, ctx);
+    return {
+      kind: 'edit',
+      title: `Edit ${plan.rel}`,
+      path: plan.rel,
+      exists: true,
+      diff: { oldText: args.edits.map((e) => e.old_string).join('\n⋯\n'), newText: args.edits.map((e) => e.new_string).join('\n⋯\n') },
+    };
+  },
+  async run(args, ctx) {
+    const plan = await planMultiEdit(args, ctx);
+    await ctx.beforeChange?.(plan.abs);
+    await writeFile(plan.abs, plan.next, 'utf8');
+    ctx.recordFile({ absolutePath: plan.abs, action: 'modified', tool: 'multi_edit', bytes: Buffer.byteLength(plan.next) });
+    const problems = (await ctx.afterChange?.(plan.abs)) ?? '';
+    return `Edited ${plan.rel} (${args.edits.length} edit${args.edits.length === 1 ? '' : 's'}, ${plan.replacements} replacement${plan.replacements === 1 ? '' : 's'}).${problems}`;
+  },
+});
+
+export const moveFileTool = defineTool({
+  name: 'move_file',
+  description: 'Move or rename a file or a folder inside the working folder. Parent folders of the destination are created. It refuses to replace something that already exists.',
+  category: 'edit',
+  input: z.object({
+    from: z.string().describe('Current path, relative to the working folder.'),
+    to: z.string().describe('New path, relative to the working folder.'),
+  }),
+  async approval(args, ctx) {
+    const from = ctx.workspace.relative(await ctx.workspace.resolve(args.from));
+    const to = ctx.workspace.relative(await ctx.workspace.resolve(args.to));
+    return { kind: 'action', title: `Move ${from} to ${to}`, preview: `${from}\n→ ${to}` };
+  },
+  async run(args, ctx) {
+    const from = await ctx.workspace.resolve(args.from);
+    const to = await ctx.workspace.resolve(args.to);
+    const fromRel = ctx.workspace.relative(from);
+    const toRel = ctx.workspace.relative(to);
+    const source = await statOrNull(from);
+    if (!source) throw new ToolError(`${fromRel} does not exist.`);
+    if (fromRel === '.' || from === ctx.workspace.root) throw new ToolError('The working folder itself cannot be moved.');
+    if (await statOrNull(to)) throw new ToolError(`${toRel} already exists. Pick another name, or delete it first.`);
+    if (source.isDirectory() && (to + sep).startsWith(from + sep)) throw new ToolError(`A folder cannot be moved into itself (${fromRel} → ${toRel}).`);
+    if (source.isFile()) await ctx.beforeChange?.(from);
+    await mkdir(dirname(to), { recursive: true });
+    await rename(from, to);
+    if (source.isFile()) ctx.recordFile({ absolutePath: to, action: 'created', tool: 'move_file', bytes: source.size });
+    return `Moved ${fromRel} to ${toRel}.`;
+  },
+});
+
+export const deleteFileTool = defineTool({
+  name: 'delete_file',
+  description: 'Delete one file from the working folder. It does not delete folders (use run_command for those, deliberately). The user is always asked first. Only delete what the task requires.',
+  category: 'edit',
+  input: z.object({ path: z.string().describe('File path relative to the working folder.') }),
+  async approval(args, ctx) {
+    const rel = ctx.workspace.relative(await ctx.workspace.resolve(args.path));
+    return { kind: 'action', title: `Delete ${rel}`, preview: `${rel} will be removed.` };
+  },
+  async run(args, ctx) {
+    const abs = await ctx.workspace.resolve(args.path);
+    const rel = ctx.workspace.relative(abs);
+    const info = await statOrNull(abs);
+    if (!info) throw new ToolError(`${rel} does not exist.`);
+    if (info.isDirectory()) throw new ToolError(`${rel} is a folder. delete_file only deletes single files.`);
+    await ctx.beforeChange?.(abs);
+    await unlink(abs);
+    return `Deleted ${rel}.`;
+  },
+});
+
+const VIEWABLE_IMAGES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+const MAX_VIEW_IMAGE_BYTES = 8 * 1024 * 1024;
+
+export const viewImageTool = defineTool({
+  name: 'view_image',
+  description: 'Look at an image file from the working folder (png, jpg, gif or webp): a screenshot, a chart you drew, a photo, a diagram. Works only when the model can see images. For text inside a PDF or Office file use read_file.',
+  category: 'read',
+  input: z.object({ path: z.string().describe('Image path relative to the working folder.') }),
+  async run(args, ctx) {
+    const abs = await ctx.workspace.resolve(args.path);
+    const rel = ctx.workspace.relative(abs);
+    if (!ctx.vision) throw new ToolError('This model cannot see images, so view_image has nothing to show it. Describe the file from its name and context, or ask the user to switch to a vision model.');
+    const mime = VIEWABLE_IMAGES[extOf(abs)];
+    if (!mime) throw new ToolError(`${rel} is not a png, jpg, gif or webp image.`);
+    const info = await statOrNull(abs);
+    if (!info?.isFile()) throw new ToolError(`${rel} does not exist.`);
+    if (info.size > MAX_VIEW_IMAGE_BYTES) throw new ToolError(`${rel} is ${formatBytes(info.size)}; images over ${formatBytes(MAX_VIEW_IMAGE_BYTES)} are too large to show.`);
+    if (!ctx.recordResultImages) throw new ToolError('Images cannot be shown here.');
+    await ctx.recordResultImages([{ mime, base64: (await readFile(abs)).toString('base64') }]);
+    return `${rel}: ${mime.slice(6)} image, ${formatBytes(info.size)}. It is attached to this result.`;
   },
 });
 

@@ -32,6 +32,8 @@ const GROUPS: Record<string, string> = {
   edit_elements: 'Design',
   delete_artboard: 'Design',
   run_command: 'Commands',
+  run_background: 'Commands',
+  read_background: 'Commands',
   get_diagnostics: 'Code checks',
   todo_write: 'Planning',
   web_search: 'Web',
@@ -140,6 +142,7 @@ export async function listTools(scope: ToolScope, conversationId?: string, model
     readOnly: scope !== 'chat' && scope !== 'design' && scope !== 'math' && scope !== 'study' && permissionMode === 'plan',
     browser: scope !== 'math' && scope !== 'design' && scope !== 'study',
     reminders: scope !== 'math' && scope !== 'design' && scope !== 'study',
+    expert: scope !== 'math' && scope !== 'design' && scope !== 'study',
     computer: scope !== 'math' && scope !== 'design' && scope !== 'study',
     images: scope !== 'math' && scope !== 'study' && scope !== 'code' && !incognito,
   });

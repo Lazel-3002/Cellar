@@ -123,6 +123,14 @@ export function readBackgroundCommand(id: string, fromStart = false): Background
   };
 }
 
+/** Whether a command is running and has printed something not yet handed to the model; reads nothing. */
+export function peekBackgroundCommand(id: string): { found: boolean; running: boolean; hasNewOutput: boolean } {
+  const entry = commands.get(id);
+  if (!entry) return { found: false, running: false, hasNewOutput: false };
+  const size = entry.chunks.reduce((sum, c) => sum + c.length, 0);
+  return { found: true, running: entry.endedAt === null, hasNewOutput: size > entry.readOffset };
+}
+
 export function stopBackgroundCommand(id: string): boolean {
   const entry = commands.get(id);
   if (!entry) return false;
@@ -131,6 +139,13 @@ export function stopBackgroundCommand(id: string): boolean {
     killTree(entry.child);
   }
   return true;
+}
+
+/** Commands a conversation started that are still running. */
+export function runningBackgroundCommands(conversationId: string | undefined): Array<{ id: string; command: string; runningForSeconds: number }> {
+  return [...commands.values()]
+    .filter((c) => c.endedAt === null && c.conversationId === conversationId)
+    .map((c) => ({ id: c.id, command: c.command, runningForSeconds: Math.round((Date.now() - c.startedAt) / 1000) }));
 }
 
 /** Kills every command a conversation started (chat deleted) or the app is quitting. */

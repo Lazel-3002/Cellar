@@ -58,6 +58,10 @@ export interface TaskState {
   allowedDomains: string[];
   /** Set by "Allow for this task" on the first computer-use step; risky steps still ask. */
   computerAllowed?: boolean;
+  /** Set by "Allow for this task" on an `ask_expert` card: later questions this task send without asking again. */
+  expertAllowed?: boolean;
+  /** `ask_expert` calls made so far in this task or chat turn, against the limit in Settings. */
+  expertCalls?: number;
   /** Model calls used in the latest turn. */
   steps: number;
   maxSteps: number;
@@ -87,8 +91,13 @@ export type ToolPartStatus = 'streaming' | 'awaiting-approval' | 'running' | 'do
  * use in a task, whose "always allow" lets the rest of the task use the computer.
  */
 export interface ApprovalRequest {
-  kind: 'write' | 'edit' | 'document' | 'command' | 'web' | 'connector' | 'browser' | 'action' | 'computer';
+  kind: 'write' | 'edit' | 'document' | 'command' | 'web' | 'connector' | 'browser' | 'action' | 'computer' | 'question' | 'expert';
+  /** For `question` (the ask_user tool) the title is the question itself. */
   title: string;
+  /** For `question`: answers the user can pick with one click; they can always type their own. */
+  options?: string[];
+  /** For `question`: the options can be combined (toggle chips and a Send button) instead of answering on one click. */
+  multiple?: boolean;
   /** Connector tools: the connector's name and the tool's own name. */
   connector?: string;
   tool?: string;
@@ -144,9 +153,36 @@ export interface CompactionPart {
   round: number;
   summary: string;
   compactedRounds: number;
+  /** Set by /compact: the summary covers this whole turn and everything before it, and goes in front of the next request. */
+  wholeTurn?: boolean;
+  /** Size of the request before and after the summary replaced the earlier work, in tokens (about, from the server's own counts). */
+  tokensBefore?: number;
+  tokensAfter?: number;
 }
 
-export type AgentPart = TextPart | ReasoningPart | ToolPart | CompactionPart;
+/** One change a model made to the user's saved memory. */
+export interface MemoryChange {
+  action: 'created' | 'updated' | 'deleted';
+  /** `note`: a memory from `remember`, /remember or Customize → Memory. `topic`: a grouped profile entry. */
+  target: 'note' | 'topic';
+  /** Id of the memory or topic (it no longer exists once deleted). */
+  memoryId: string;
+  /** The memory's text or the topic's title, for the notice. */
+  label: string;
+}
+
+/**
+ * A notice in the transcript that the model created, changed or deleted a memory. Display only: it is
+ * never sent to a model, exported as part of the reply, or indexed for search.
+ */
+export interface MemoryPart extends MemoryChange {
+  type: 'memory';
+  round: number;
+  /** Made by the background memory pass ("Generate memory from chats" or /update-memory), not by a tool call. */
+  automatic?: boolean;
+}
+
+export type AgentPart = TextPart | ReasoningPart | ToolPart | CompactionPart | MemoryPart;
 
 export type ApprovalAction = 'allow' | 'allow-all' | 'deny';
 

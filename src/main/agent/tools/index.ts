@@ -6,13 +6,16 @@ import { connectors } from '../../connectors/manager';
 import { calculateTool } from '../../math/tools';
 import { BROWSER_TOOLS } from './browser';
 import { callTool, normalizeCallArgs } from './call';
+import { BACKGROUND_TOOLS } from './background-tools';
 import { runCommand } from './command';
 import { COMPUTER_READ_ONLY, COMPUTER_TOOLS } from './computer';
 import { connectorTools, diagnosticsTool, forgetTool, readChatTool, readSkillFileTool, rememberTool, searchChatsTool, skillTool } from './extra';
-import { editFileTool, globTool, grepTool, listDir, readFileTool, writeFileTool } from './files';
+import { deleteFileTool, editFileTool, globTool, grepTool, listDir, moveFileTool, multiEditTool, readFileTool, viewImageTool, writeFileTool } from './files';
 import { mcpGetPromptTool, mcpPromptsTool, mcpReadResourceTool, mcpResourcesTool } from './mcp';
 import { createDocx, createPdf, createPptx, createXlsx, normalizeTodoArgs, todoWrite } from './plan-docs';
-import { createReminderTool } from './reminder';
+import { askUserTool } from './ask';
+import { askExpertTool } from './expert';
+import { cancelReminderTool, createReminderTool, listRemindersTool } from './reminder';
 import type { AgentTool } from './types';
 import { webFetch, webSearch } from './web';
 import { imageToolsIfReady } from '../../image/tools';
@@ -20,11 +23,16 @@ import { imageToolsIfReady } from '../../image/tools';
 export const ALL_TOOLS: AgentTool[] = [
   listDir,
   readFileTool,
+  viewImageTool,
   globTool,
   grepTool,
   todoWrite,
+  askUserTool,
   writeFileTool,
   editFileTool,
+  multiEditTool,
+  moveFileTool,
+  deleteFileTool,
   createDocx,
   createXlsx,
   createPptx,
@@ -36,7 +44,7 @@ export const ALL_TOOLS: AgentTool[] = [
   calculateTool,
 ] as AgentTool[];
 
-/** Tools that do not depend on the working folder: skills, memory, past chats, the built-in browser, computer use, `call` and reminders. */
+/** Tools that do not depend on the working folder: skills, memory, past chats, the built-in browser, computer use, `use_module` and reminders. */
 export const ASSISTANT_TOOLS: AgentTool[] = [
   skillTool,
   readSkillFileTool,
@@ -48,6 +56,8 @@ export const ASSISTANT_TOOLS: AgentTool[] = [
   ...COMPUTER_TOOLS,
   callTool,
   createReminderTool,
+  listRemindersTool,
+  cancelReminderTool,
 ] as AgentTool[];
 
 /** Check if chat reference/search is enabled (either setting). */
@@ -56,7 +66,7 @@ function hasChatReference(settings: Pick<AppSettings, 'chatReferenceEnabled' | '
 }
 
 export interface ExtraToolOptions {
-  settings: Pick<AppSettings, 'memoryEnabled' | 'chatReferenceEnabled' | 'searchPastChats' | 'browserEnabled' | 'selfScheduling' | 'computerUse'>;
+  settings: Pick<AppSettings, 'memoryEnabled' | 'chatReferenceEnabled' | 'searchPastChats' | 'browserEnabled' | 'selfScheduling' | 'computerUse' | 'computerDecisionMode' | 'computerDecisionModel' | 'expertEnabled' | 'expertModel'>;
   /** At least one skill is enabled. */
   skills: boolean;
   incognito: boolean;
@@ -66,6 +76,8 @@ export interface ExtraToolOptions {
   browser?: boolean;
   /** Offer `create_reminder` here. Incognito chats never get it: they have nowhere to fire. */
   reminders?: boolean;
+  /** Offer `ask_expert` here, when it is on in Settings and a model is chosen. Never in incognito chats. */
+  expert?: boolean;
   /** Offer computer use here (chats, Cowork tasks and Code sessions; not Math, Design or Study). */
   computer?: boolean;
   /** Offer generate_image and edit_image here, when Image is set up (chats, Cowork tasks and Design). */
@@ -80,10 +92,12 @@ export async function extraTools(options: ExtraToolOptions): Promise<AgentTool[]
     tools.push(...(BROWSER_TOOLS.filter((t) => !options.readOnly || (t.name !== 'browse_click' && t.name !== 'browse_fill')) as AgentTool[]));
   }
   if (options.computer && options.settings.computerUse && process.platform === 'win32') {
-    tools.push(...COMPUTER_TOOLS.filter((t) => !options.readOnly || COMPUTER_READ_ONLY.has(t.name)));
+    const decides = options.settings.computerDecisionMode !== 'llm' && !!options.settings.computerDecisionModel;
+    tools.push(...COMPUTER_TOOLS.filter((t) => (!options.readOnly || COMPUTER_READ_ONLY.has(t.name)) && (t.name !== 'computer_auto' || decides)));
   }
   if (options.images) tools.push(...(await imageToolsIfReady()));
-  if (options.reminders && options.settings.selfScheduling && !options.incognito) tools.push(createReminderTool as AgentTool);
+  if (options.reminders && options.settings.selfScheduling && !options.incognito) tools.push(createReminderTool as AgentTool, listRemindersTool as AgentTool, cancelReminderTool as AgentTool);
+  if (options.expert && options.settings.expertEnabled && options.settings.expertModel && !options.incognito) tools.push(askExpertTool as AgentTool);
   if (options.settings.memoryEnabled && !options.incognito) tools.push(rememberTool as AgentTool, forgetTool as AgentTool);
   if (hasChatReference(options.settings) && !options.incognito) tools.push(searchChatsTool as AgentTool, readChatTool as AgentTool);
   if (connectors.connectorsWithResources().length) tools.push(mcpResourcesTool as AgentTool, mcpReadResourceTool as AgentTool);
@@ -91,7 +105,7 @@ export async function extraTools(options: ExtraToolOptions): Promise<AgentTool[]
   return [...tools, ...(await connectorTools(options.readOnly))];
 }
 
-/** Chat: the calculator, `call` (delegation to the other modules), web tools, commands (all when turned on) and the extras. */
+/** Chat: the calculator, `use_module` (delegation to the other modules), web tools, commands (all when turned on) and the extras. */
 export function chatBaseTools(settings: Pick<AppSettings, 'chatWebSearch' | 'moduleCalls' | 'chatCommands'>): AgentTool[] {
   const tools: AgentTool[] = [calculateTool as AgentTool];
   if (settings.moduleCalls) tools.push(callTool as AgentTool);
@@ -114,11 +128,30 @@ export function toolsFor(mode: PermissionMode, settings: Pick<AppSettings, 'cowo
   });
 }
 
-const CODE_TOOLS = new Set(['list_dir', 'read_file', 'glob', 'grep', 'todo_write', 'write_file', 'edit_file', 'run_command', 'get_diagnostics', 'web_search', 'web_fetch']);
+const CODE_TOOLS = new Set([
+  'list_dir',
+  'read_file',
+  'view_image',
+  'glob',
+  'grep',
+  'todo_write',
+  'ask_user',
+  'write_file',
+  'edit_file',
+  'multi_edit',
+  'move_file',
+  'delete_file',
+  'run_command',
+  'get_diagnostics',
+  'web_search',
+  'web_fetch',
+]);
 
 /** Code sessions: file, search, command and web tools (no office documents). Ask mode also drops the plan tool. */
 export function codeToolsFor(mode: CodeMode, permissionMode: PermissionMode, settings: Pick<AppSettings, 'coworkWebAccess'>): AgentTool[] {
-  return toolsFor(permissionMode, settings, { pdf: false }).filter((tool) => CODE_TOOLS.has(tool.name) && !(mode === 'ask' && tool.name === 'todo_write'));
+  const tools = toolsFor(permissionMode, settings, { pdf: false }).filter((tool) => CODE_TOOLS.has(tool.name) && !(mode === 'ask' && tool.name === 'todo_write'));
+  // Servers and watchers that keep running: only where commands may run at all (not in plan or Ask mode).
+  return permissionMode === 'plan' ? tools : [...tools, ...(BACKGROUND_TOOLS as AgentTool[])];
 }
 
 /** Names models trained on other agents use for the same tools. */
@@ -136,6 +169,24 @@ const ALIASES: Record<string, string> = {
   edit: 'edit_file',
   str_replace: 'edit_file',
   replace_in_file: 'edit_file',
+  multiedit: 'multi_edit',
+  edit_files: 'multi_edit',
+  apply_edits: 'multi_edit',
+  rename_file: 'move_file',
+  mv: 'move_file',
+  rm: 'delete_file',
+  remove_file: 'delete_file',
+  ask: 'ask_user',
+  ask_question: 'ask_user',
+  ask_bigger_model: 'ask_expert',
+  ask_claude: 'ask_expert',
+  consult_expert: 'ask_expert',
+  escalate: 'ask_expert',
+  ask_followup_question: 'ask_user',
+  question: 'ask_user',
+  look_at_image: 'view_image',
+  read_image: 'view_image',
+  show_image: 'view_image',
   bash: 'run_command',
   shell: 'run_command',
   powershell: 'run_command',
@@ -216,7 +267,7 @@ export function findTool(tools: AgentTool[], name: string): AgentTool | undefine
 export function normalizeArgs(tool: AgentTool, args: Record<string, unknown>): Record<string, unknown> {
   if (tool.category === 'connector') return args;
   if (tool.name === 'todo_write') return normalizeTodoArgs(args);
-  if (tool.name === 'call') return normalizeCallArgs(args);
+  if (tool.name === 'use_module') return normalizeCallArgs(args);
   if (tool.category === 'computer') return normalizeComputerArgs(tool.name, args);
   const out = { ...args };
   if (typeof out.path !== 'string') {

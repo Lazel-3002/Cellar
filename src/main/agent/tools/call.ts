@@ -1,4 +1,4 @@
-/** `call(module, task)`: hand work to another part of Cellar instead of redoing it in the chat. */
+/** `use_module(module, task)`: hand work to another part of Cellar instead of redoing it in the chat. */
 import { z } from 'zod';
 import { describeModules, MODULE_IDS, moduleReadOnly, type ModuleId } from '../../modules/catalog';
 import { modules } from '../../modules/registry';
@@ -7,7 +7,7 @@ import { clip, defineTool } from './types';
 const moduleId = z.enum(MODULE_IDS);
 
 export const callTool = defineTool({
-  name: 'call',
+  name: 'use_module',
   description:
     `Delegate work to another Cellar module. task is { "action": "…", "params": { … } }; the answer is { "status", "result", "stdout" }.\n\n${describeModules()}\n\n` +
     'Actions marked [starts work; poll with status] answer straight away with a task_id: the work runs in its own conversation the user can watch, and you check on it with { "action": "status", "params": { "task_id": "…" } } (also "cancel", and "actions" to list what a module takes). Do not poll in a tight loop — answer the user with what you have and check again on the next turn.',
@@ -36,7 +36,7 @@ export const callTool = defineTool({
   },
 });
 
-/** Models often flatten `call` into `{module, action, params}`, or send `task` as a JSON string. */
+/** Models often flatten `use_module` into `{module, action, params}`, or send `task` as a JSON string. */
 export function normalizeCallArgs(args: Record<string, unknown>): Record<string, unknown> {
   const out = { ...args };
   if (typeof out.module !== 'string' && typeof out.name === 'string') out.module = out.name;
