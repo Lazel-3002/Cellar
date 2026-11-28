@@ -2,9 +2,13 @@
  * The computer-use helper process (`helper.cs`): compiled on first use with the C# compiler every
  * Windows install already has, cached by a hash of its source, and spoken to over stdio with one
  * JSON request and one JSON reply per line. No native Node module and nothing to download.
+ *
+ * Voice anywhere runs a second instance of the same program for its hold-to-talk keys, which arrive
+ * as extra lines with an `event` field and no request id.
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -33,10 +37,22 @@ function frameworkDir(): string {
   return existsSync(join(x64, 'csc.exe')) ? x64 : join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319');
 }
 
+const compiling = new Map<string, Promise<string>>();
+
 /** Compile `helper.cs` into `<dir>/cellar-computer-<hash>.exe` unless that exact build is already there. */
-export async function compileHelper(dir: string): Promise<string> {
-  if (process.platform !== 'win32') throw new HelperError('Computer use works on Windows only for now.');
+export function compileHelper(dir: string): Promise<string> {
+  // Computer use and Voice anywhere can both start a helper at once; one build serves both.
   const exe = join(dir, `cellar-computer-${HELPER_VERSION}.exe`);
+  let build = compiling.get(exe);
+  if (!build) {
+    build = buildHelper(dir, exe).finally(() => compiling.delete(exe));
+    compiling.set(exe, build);
+  }
+  return build;
+}
+
+async function buildHelper(dir: string, exe: string): Promise<string> {
+  if (process.platform !== 'win32') throw new HelperError('Computer use works on Windows only for now.');
   if (existsSync(exe)) return exe;
   await mkdir(dir, { recursive: true });
   const fw = frameworkDir();
@@ -83,12 +99,38 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
+/** A hold-to-talk key combo went down, up, was upgraded to a bigger one, aborted by another key, or Esc was pressed. */
+export interface HotkeyEvent {
+  phase: 'down' | 'up' | 'upgrade' | 'abort' | 'escape';
+  name: string;
+  /** The helper's tick count (ms), for telling a tap from a hold. */
+  t: number;
+}
+
+/** Where the keyboard focus is: the foreground window and, when UI Automation can tell, the focused control. */
+export interface FocusedInfo {
+  hwnd: number;
+  pid: number;
+  process: string;
+  title: string;
+  cellar: boolean;
+  rect: ScreenRect;
+  element?: { name: string; role: string; password: boolean };
+}
+
+/** Selected text and how it was found ('none' when nothing is selected or it could not be read). */
+export interface SelectionInfo {
+  text: string;
+  source: 'uia' | 'copy' | 'none' | 'password' | 'keys-held';
+}
+
 /** One running helper; requests are answered in order, each with its own timeout. */
 export class ComputerHelper {
   private child: ChildProcessWithoutNullStreams | null = null;
   private starting: Promise<ChildProcessWithoutNullStreams> | null = null;
   private pending = new Map<number, Pending>();
   private nextId = 1;
+  private events = new EventEmitter();
 
   /** `dir` holds the compiled helper; `exclude` lists processes whose windows are never touched (Cellar's own). */
   constructor(
@@ -110,6 +152,7 @@ export class ComputerHelper {
           p.reject(new HelperError(`The computer-use helper stopped (exit code ${code ?? 'unknown'}).`));
           this.pending.delete(id);
         }
+        this.events.emit('exit');
       });
       child.on('error', (err) => log.error('helper failed to start', errorMessage(err)));
       this.child = child;
@@ -121,11 +164,15 @@ export class ComputerHelper {
   }
 
   private onLine(line: string): void {
-    let msg: { id: number; ok: boolean; result?: unknown; error?: string };
+    let msg: { id: number; ok: boolean; result?: unknown; error?: string; event?: string };
     try {
       msg = JSON.parse(line);
     } catch {
       log.warn('helper said something that is not JSON', line.slice(0, 200));
+      return;
+    }
+    if (typeof msg.event === 'string') {
+      this.events.emit(msg.event, msg);
       return;
     }
     const p = this.pending.get(msg.id);
@@ -157,6 +204,19 @@ export class ComputerHelper {
     if (child && !child.killed) child.kill();
   }
 
+  /** The helper is running (a request or `watchKeys` started it and it has not exited since). */
+  running(): boolean {
+    return this.child !== null;
+  }
+
+  /** Hotkey events from the keyboard hook, and `exit` when the process ends (its hook ends with it). */
+  on(event: 'hotkey', listener: (e: HotkeyEvent) => void): () => void;
+  on(event: 'exit', listener: () => void): () => void;
+  on(event: string, listener: (e: HotkeyEvent) => void): () => void {
+    this.events.on(event, listener);
+    return () => this.events.off(event, listener);
+  }
+
   // ---------- typed commands ----------
 
   displays = () => this.request<ScreenDisplay[]>('displays');
@@ -169,14 +229,30 @@ export class ComputerHelper {
   click = (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, hold: KeySpec[] = []) => this.request<boolean>('click', { x, y, button, count, hold });
   drag = (x1: number, y1: number, x2: number, y2: number) => this.request<boolean>('drag', { x1, y1, x2, y2 });
   scroll = (x: number, y: number, dx: number, dy: number) => this.request<boolean>('scroll', { x, y, dx, dy });
-  type = (text: string) => this.request<boolean>('type', { text, delay: text.length > 400 ? 2 : 6 }, 20_000 + text.length * 20);
+  /** `shiftEnter` types line breaks as Shift+Enter (a new line in chat apps, where Enter sends). */
+  type = (text: string, shiftEnter = false) => this.request<boolean>('type', { text, delay: text.length > 400 ? 2 : 6, shiftEnter }, 20_000 + text.length * 20);
   keys = (keys: KeySpec[], repeat = 1) => this.request<boolean>('keys', { keys, repeat });
   element = (n: number) => this.request<{ x: number; y: number; rect: ScreenRect; name: string; role: string; enabled: boolean; password: boolean; pid: number; process: string }>('element', { n });
   focusElement = (n: number) => this.request<boolean>('focusElement', { n });
-  pointInfo = (x: number, y: number) => this.request<{ hwnd: number; pid: number; process: string; title: string; cellar: boolean; element?: { name: string; role: string; password: boolean } }>('pointInfo', { x, y });
-  focused = () => this.request<{ hwnd: number; pid: number; process: string; title: string; cellar: boolean; element?: { name: string; role: string; password: boolean } }>('focused');
+  /** The window and control under a point; a link around it brings its text and address, a field its value. */
+  pointInfo = (x: number, y: number) =>
+    this.request<{ hwnd: number; pid: number; process: string; title: string; cellar: boolean; element?: { name: string; role: string; password: boolean; link?: string; url?: string; value?: string } }>('pointInfo', { x, y });
+  focused = () => this.request<FocusedInfo>('focused');
   windows = () => this.request<ScreenWindow[]>('windows');
   window = (hwnd: number, action: 'focus' | 'minimize' | 'maximize' | 'restore' | 'close') => this.request<ScreenWindow>('window', { hwnd, action });
   read = (hwnd: number, maxChars: number, all: boolean) => this.request<{ text: string; timedOut: boolean; title: string; process: string }>('read', { hwnd, maxChars, all }, 12_000);
   apps = () => this.request<Array<{ name: string; id: string }>>('apps', {}, 20_000);
+
+  // ---------- Voice anywhere ----------
+
+  /** Listen for these combos (each slot: virtual-key codes, any one of which counts); an empty list stops. */
+  watchKeys = (hotkeys: Array<{ name: string; keys: number[][] }>, acceptInjected = false) => this.request<{ watching: boolean }>('watchKeys', { hotkeys, acceptInjected });
+  /** While on, Esc is reported (and kept from the app underneath). */
+  armEscape = (on: boolean) => this.request<boolean>('armEscape', { on });
+  /** Paste through the clipboard and put the old contents back. `keep` leaves the text on the clipboard. */
+  paste = (text: string, keep = false) => this.request<{ read: boolean; restored: boolean }>('paste', { text, keep, wait: 3000 }, 25_000);
+  /** `copy` allows the Ctrl+C fallback when UI Automation cannot say (never in terminals: Ctrl+C stops programs there). */
+  selection = (copy: boolean) => this.request<SelectionInfo>('selection', { copy, wait: 3000 }, 12_000);
+  /** Windows' QUERY_USER_NOTIFICATION_STATE: 2 busy (full screen), 3 a full-screen Direct3D game, 4 presenting. */
+  notificationState = () => this.request<number>('notificationState');
 }

@@ -29,6 +29,7 @@ import { logger } from '../lib/log';
 import { errorMessage, sleep } from '../lib/util';
 import { settings } from '../services/settings';
 import { paths } from '../system/paths';
+import { decisionServer } from './decision-server';
 import { ComputerHelper, HelperError } from './helper';
 import { ComputerOverlay } from './overlay';
 
@@ -52,6 +53,8 @@ interface Session extends ComputerOwner {
   /** The latest screenshot the model saw, for mapping its coordinates. */
   frame: ScreenFrame | null;
   elements: ScreenElement[];
+  /** The model was shown those controls (not in "screenshot only" mode, where they are only used for safety checks). */
+  listed: boolean;
   windows: ScreenWindow[];
   display: ScreenRect | null;
   /** Where Cellar left the pointer (the fallback check when the mouse hook is unavailable). */
@@ -139,7 +142,7 @@ class ComputerController {
     const app = settings.get();
     const displays = await this.helper.displays();
     const display = displays[app.computerDisplay] ?? displays.find((d) => d.primary) ?? displays[0];
-    const session: Session = { ...owner, frame: null, elements: [], windows: [], display: display?.bounds ?? null, lastCursor: null, lastUserInput: null, hidMain: false, wait: null };
+    const session: Session = { ...owner, frame: null, elements: [], listed: true, windows: [], display: display?.bounds ?? null, lastCursor: null, lastUserInput: null, hidMain: false, wait: null };
     this.session = session;
     owner.signal.addEventListener('abort', () => this.end(owner.messageId), { once: true });
     const main = this.getMain();
@@ -333,12 +336,13 @@ class ComputerController {
     const maxHeight = Math.round(maxWidth * 0.625);
     const zoomed = !!o.zoom && !!session.frame;
     const region = zoomed ? regionToScreen(session.frame!, o.zoom!) : undefined;
+    const imageOnly = o.vision && app.computerScreenMode === 'image';
     this.overlay.raise();
     const obs = await this.helper.observe({
       display: app.computerDisplay,
       maxWidth,
       maxHeight,
-      marks: app.computerMarks && o.vision,
+      marks: app.computerMarks && o.vision && !imageOnly,
       elements: !zoomed,
       image: o.vision,
       region,
@@ -349,6 +353,7 @@ class ComputerController {
     if (!zoomed) {
       session.frame = frame;
       session.elements = obs.elements;
+      session.listed = !imageOnly;
       session.windows = obs.windows;
       session.display = obs.display;
     }
@@ -360,8 +365,26 @@ class ComputerController {
         image: null,
       };
     }
-    const text = describeObservation(obs, { frame, vision: o.vision, maxElements: o.maxElements ?? 150, zoomed });
+    const text = describeObservation(obs, { frame, vision: o.vision, maxElements: o.maxElements ?? 150, zoomed, imageOnly });
     return { text, image: obs.image && obs.mime ? { mime: obs.mime, base64: obs.image } : null };
+  }
+
+  /**
+   * The controls and text on screen without a picture, for the decision model. A blocked app in
+   * front gives neither.
+   */
+  async survey(session: Session): Promise<{ title: string; elements: ScreenElement[]; texts: string[]; blocked: string | null }> {
+    const app = settings.get();
+    this.overlay.raise();
+    const obs = await this.helper.observe({ display: app.computerDisplay, maxWidth: app.computerScreenshotWidth, maxHeight: Math.round(app.computerScreenshotWidth * 0.625), marks: false, elements: true, image: false, maxElements: 150 });
+    session.frame = { region: obs.region, imageWidth: obs.imageWidth, imageHeight: obs.imageHeight, space: 'pixels' };
+    session.elements = obs.elements;
+    session.listed = true;
+    session.windows = obs.windows;
+    session.display = obs.display;
+    const blocked = obs.foreground ? isBlockedApp(obs.foreground.process, obs.foreground.title, app.computerBlockedApps) : null;
+    const title = obs.foreground ? `${obs.foreground.title} (${obs.foreground.process})` : 'the desktop';
+    return blocked ? { title: blocked, elements: [], texts: [], blocked } : { title, elements: obs.elements, texts: obs.texts ?? [], blocked: null };
   }
 
   // ---------- targets ----------
@@ -369,6 +392,7 @@ class ComputerController {
   /** Where a pointer action lands: an element from the latest look, or x/y in the model's coordinates. */
   async target(session: Session, spec: { element?: number; x?: number; y?: number }): Promise<Target> {
     if (spec.element !== undefined) {
+      if (!session.listed) throw new HelperError('There are no element numbers in this mode. Say where with x and y on the screenshot.');
       const known = session.elements.find((e) => e.n === spec.element);
       if (!known) throw new HelperError(`There is no element ${spec.element} on the latest screenshot (it has ${session.elements.length}). Take a new look with computer_screenshot.`);
       const live = await this.helper.element(spec.element);
@@ -603,12 +627,13 @@ class ComputerController {
   /** One look, the way a vision model would get it, without starting a session. */
   async test(): Promise<ComputerTestResult> {
     const app = settings.get();
+    const imageOnly = app.computerScreenMode === 'image';
     const started = Date.now();
     const obs: ScreenObservation = await this.helper.observe({
       display: app.computerDisplay,
       maxWidth: app.computerScreenshotWidth,
       maxHeight: Math.round(app.computerScreenshotWidth * 0.625),
-      marks: app.computerMarks,
+      marks: app.computerMarks && !imageOnly,
       maxElements: 150,
     });
     const frame: ScreenFrame = { region: obs.region, imageWidth: obs.imageWidth, imageHeight: obs.imageHeight, space: coordinateSpaceFor('', app.computerCoordinates) };
@@ -620,13 +645,14 @@ class ComputerController {
       windows: obs.windows.length,
       foreground: obs.foreground ? `${obs.foreground.title} (${obs.foreground.process})` : null,
       ms: Date.now() - started,
-      text: describeObservation(obs, { frame, vision: true, maxElements: 150 }),
+      text: describeObservation(obs, { frame, vision: true, maxElements: 150, imageOnly }),
     };
   }
 
   dispose(): void {
     if (this.session) this.end(this.session.messageId);
     this.helper.kill();
+    decisionServer.stop();
   }
 }
 

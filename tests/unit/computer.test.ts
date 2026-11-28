@@ -165,6 +165,17 @@ describe('computer use: what the model reads', () => {
     expect(text).toContain('Text on screen: "Standart Hesap Makinesi modu" · "Ekran değeri 7.006.652"');
   });
 
+  it('sends only the size and windows in screenshot-only mode', () => {
+    const text = describeObservation(observation({ texts: ['Ekran değeri 7'] }), { frame: frame(), vision: true, maxElements: 150, imageOnly: true });
+    expect(text).toContain('Active window: "notes.txt - Notepad"');
+    expect(text).not.toContain('Text on screen');
+    expect(text).not.toContain('[1]');
+  });
+
+  it('keeps the list for a model without vision even in screenshot-only mode', () => {
+    expect(describeObservation(observation(), { frame: frame(), vision: false, maxElements: 150, imageOnly: true })).toContain('[1] menu item "File"');
+  });
+
   it('tells a model without vision to work from the list, and counts what did not fit', () => {
     const text = describeObservation(observation(), { frame: frame(), vision: false, maxElements: 2 });
     expect(text).toContain('you get no image');

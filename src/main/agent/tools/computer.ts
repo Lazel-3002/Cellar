@@ -9,8 +9,11 @@ import { z } from 'zod';
 import { riskOf, SCREEN_MARKER } from '@shared/computer';
 import type { ApprovalRequest } from '@shared/types/agent';
 import { computer, type ComputerSession, type Target } from '../../computer/controller';
+import { decisionServer } from '../../computer/decision-server';
 import { HelperError } from '../../computer/helper';
+import { quickClicks } from '../../computer/quick';
 import { sleep } from '../../lib/util';
+import { settings } from '../../services/settings';
 import { defineTool, ToolError, type AgentTool, type ToolContext } from './types';
 
 const element = z.coerce.number().int().min(1).optional().describe('Number of the element on the latest screenshot (preferred over x/y).');
@@ -86,7 +89,7 @@ async function resolve(s: ComputerSession, args: { element?: number; x?: number;
 export const computerScreenshot = defineTool({
   name: 'computer_screenshot',
   description:
-    'Look at the screen: a screenshot with numbered boxes on the controls, the list of those controls, the active window and the other open windows. Start here. Every other computer_ tool also returns a fresh look after it acts, so use this to look again after waiting (wait) or to zoom in on part of the screen (zoom).',
+    'Look at the screen: a screenshot, the active window and the other open windows, plus numbered controls when the screen description lists them. Start here. Every other computer_ tool also returns a fresh look after it acts, so use this to look again after waiting (wait) or to zoom in on part of the screen (zoom).',
   category: 'computer',
   input: z.object({
     wait: z.coerce.number().min(0).max(30).optional().describe('Seconds to wait first (for something loading).'),
@@ -354,7 +357,46 @@ export const computerHandOver = defineTool({
   },
 });
 
+/** Offered when a decision model is set up (Settings → Computer use): it picks the clicks, fast. */
+export const computerAuto = defineTool({
+  name: 'computer_auto',
+  description:
+    'Hand a short stretch of clicking to a fast decision model: it picks controls on screen toward one concrete goal until it is reached or it cannot go on, then reports every step and shows the screen. Best for navigation (open a menu, go to a page, pick an item). It writes nothing: give any text it must type in texts. It never sends, pays or deletes. Check the screen it returns; where it stopped, do the next step yourself with the other computer_ tools.',
+  category: 'computer',
+  input: z.object({
+    goal: z.string().min(3).max(600).describe('One concrete goal and how to recognise it is reached, e.g. "Open the Sound page in Settings".'),
+    texts: z.array(z.string().min(1).max(500)).max(5).optional().describe('Exact texts it may type into a field, if the goal needs any.'),
+    max_steps: z.coerce.number().int().min(1).max(25).optional().describe('Default 10.'),
+  }),
+  async approval(args, ctx) {
+    const shown = args.texts?.length ? `, typing ${args.texts.map((t) => `“${t.slice(0, 60)}”`).join(', ')}` : '';
+    const risk = args.texts?.map((text) => riskOf({ kind: 'type', text })).find(Boolean) ?? null;
+    return gate(ctx, `let the decision model click toward “${args.goal.slice(0, 120)}”${shown}`, risk);
+  },
+  async run(args, ctx) {
+    return guarded(async () => {
+      const app = settings.get();
+      const modelId = app.computerDecisionModel;
+      if (!modelId) throw new ToolError('No decision model is chosen. The user can pick one in Settings → Capabilities → Computer use.');
+      const s = await computer.begin(owner(ctx));
+      const result = await quickClicks({
+        screen: computer,
+        session: s,
+        ask: (state, questions) => decisionServer.ask({ modelId, gpu: app.computerDecisionGpu, state, questions, signal: ctx.signal }),
+        goal: args.goal,
+        texts: args.texts ?? [],
+        maxSteps: args.max_steps ?? 10,
+        minProbability: app.computerDecisionConfidence / 100,
+        signal: ctx.signal,
+        onProgress: ctx.onOutput,
+      });
+      return `${result.report}${SCREEN_MARKER}${await look(ctx, s)}`;
+    });
+  },
+});
+
 export const COMPUTER_TOOLS = [
+  computerAuto,
   computerScreenshot,
   computerClick,
   computerType,

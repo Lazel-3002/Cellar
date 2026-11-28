@@ -284,6 +284,8 @@ export interface DescribeOptions {
   /** Elements listed at most (the rest are counted). */
   maxElements: number;
   zoomed?: boolean;
+  /** "Screenshot only": no on-screen text and no list of controls, the model reads the image. */
+  imageOnly?: boolean;
 }
 
 /** The screen as text: size, windows, and the numbered controls (which match the boxes on the screenshot). */
@@ -304,7 +306,7 @@ export function describeObservation(obs: ScreenObservation, o: DescribeOptions):
   const numbered = orderedWindows(obs.windows).map((w, i) => ({ w, n: i + 1 }));
   const others = numbered.filter(({ w }) => !w.foreground);
   if (others.length) lines.push(`Other windows: ${others.slice(0, 12).map(({ w, n }) => `${n}. ${windowLabel(w)}${w.minimized ? ' (minimized)' : ''}`).join(' · ')}`);
-  if (o.zoomed) return lines.join('\n');
+  if (o.zoomed || (o.imageOnly && o.vision)) return lines.join('\n');
   const texts = (obs.texts ?? []).map((t) => (t.length > 90 ? `${t.slice(0, 87)}…` : t));
   if (texts.length) {
     let line = 'Text on screen:';

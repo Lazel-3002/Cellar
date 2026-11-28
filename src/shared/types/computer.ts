@@ -85,6 +85,14 @@ export interface ComputerState {
   stopShortcut?: string;
 }
 
+/** A decision model in the library, for Settings → Computer use. */
+export interface DecisionModelInfo {
+  id: string;
+  name: string;
+  quant?: string;
+  sizeBytes: number;
+}
+
 /** Settings → Computer use → "Try it": one observation, the way the model would get it. */
 export interface ComputerTestResult {
   imageDataUrl: string | null;

@@ -1,9 +1,12 @@
-// Cellar's computer-use helper: screenshots, UI Automation and mouse/keyboard input for the agent.
+// Cellar's computer-use helper: screenshots, UI Automation and mouse/keyboard input for the agent,
+// and for Voice anywhere the hold-to-talk keys, pasting with the clipboard put back, and the selection.
 // Compiled on first use with the C# compiler that ships with Windows (.NET Framework 4, C# 5 syntax),
-// then driven over stdio with one JSON request per line and one JSON reply per line.
+// then driven over stdio with one JSON request per line and one JSON reply per line; hotkey events
+// are extra lines with an "event" field and no id.
 // Every coordinate here is in physical screen pixels: the process is per-monitor DPI aware.
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -58,8 +61,14 @@ namespace CellarComputer
         [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
+        [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+        [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
         [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
         [StructLayout(LayoutKind.Sequential)] public struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData, flags, time; public IntPtr dwExtraInfo; }
+        [StructLayout(LayoutKind.Sequential)] public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
 
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
@@ -123,14 +132,248 @@ namespace CellarComputer
             ready.WaitOne(2000);
         }
 
+        // ---------- output ----------
+
+        static StreamWriter output;
+        static readonly object outputLock = new object();
+
+        /** Replies and hotkey events share stdout: one whole line at a time. */
+        static void WriteLine(string line)
+        {
+            lock (outputLock)
+            {
+                output.WriteLine(line);
+                output.Flush();
+            }
+        }
+
+        /** Work the keyboard hook hands off so its callback returns at once (Windows drops a hook that is slow). */
+        static readonly BlockingCollection<Action> hookWork = new BlockingCollection<Action>();
+        /** Only the hook worker serializes events, so this one is never shared between threads. */
+        static readonly JavaScriptSerializer EventJson = new JavaScriptSerializer();
+
+        static void StartHookWorker()
+        {
+            var thread = new Thread(() =>
+            {
+                foreach (var action in hookWork.GetConsumingEnumerable())
+                {
+                    try { action(); } catch { }
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        // ---------- hold-to-talk keys (Voice anywhere) ----------
+
+        class Hotkey
+        {
+            public string Name;
+            /** Every slot must be held; any one key of a slot does (left or right Ctrl…). */
+            public List<uint[]> Slots;
+            /** Has Win or Alt: letting go of those alone would open Start or a menu bar. */
+            public bool MasksMenu;
+        }
+
+        static List<Hotkey> hotkeys = new List<Hotkey>();
+        /** Keys physically down right now (hook thread only). */
+        static readonly HashSet<uint> keysDown = new HashSet<uint>();
+        static Hotkey heldHotkey;
+        /** Esc goes to Voice anywhere (and not to the app) while its bar is up. */
+        static volatile bool escapeArmed;
+        /** Tests drive the keys with SendInput; real use counts only a real keyboard. */
+        static volatile bool acceptInjectedKeys;
+        static Native.LowLevelProc keyProc;
+        static IntPtr keyHook = IntPtr.Zero;
+        static uint keyThread;
+
+        static void Emit(string phase, string name)
+        {
+            var at = Environment.TickCount;
+            hookWork.Add(() => WriteLine(EventJson.Serialize(new Dictionary<string, object> { { "event", "hotkey" }, { "phase", phase }, { "name", name }, { "t", at } })));
+        }
+
+        static bool SlotHeld(uint[] slot)
+        {
+            foreach (var vk in slot) if (keysDown.Contains(vk)) return true;
+            return false;
+        }
+
+        static bool AnyHeld(params uint[] vks)
+        {
+            foreach (var vk in vks) if (keysDown.Contains(vk)) return true;
+            return false;
+        }
+
+        static bool InCombo(Hotkey h, uint vk)
+        {
+            foreach (var slot in h.Slots) if (Array.IndexOf(slot, vk) >= 0) return true;
+            return false;
+        }
+
+        /** The hotkey with the most keys that is fully held right now. */
+        static Hotkey HeldCombo()
+        {
+            Hotkey best = null;
+            foreach (var h in hotkeys)
+            {
+                if (h.Slots.Count == 0 || !h.Slots.All(SlotHeld)) continue;
+                if (best == null || h.Slots.Count > best.Slots.Count) best = h;
+            }
+            return best;
+        }
+
+        /** A tap of an unassigned key while Win or Alt is down, so letting go opens neither Start nor a menu bar (AutoHotkey's trick). */
+        static void MaskMenuKey()
+        {
+            SendKey(0xE8, true, false);
+            SendKey(0xE8, false, false);
+        }
+
+        static bool PhysicallyDown(uint vk)
+        {
+            return (Native.GetAsyncKeyState((int)vk) & 0x8000) != 0;
+        }
+
+        static void OnKey(uint vk, bool down)
+        {
+            if (!down)
+            {
+                keysDown.Remove(vk);
+                if (heldHotkey != null && InCombo(heldHotkey, vk))
+                {
+                    Emit("up", heldHotkey.Name);
+                    heldHotkey = null;
+                }
+                return;
+            }
+            // A key-up the hook never saw (a secure desktop, a lock screen) must not leave a key held forever:
+            // Windows' own key state says what is really down (it does not count this event yet).
+            keysDown.RemoveWhere(k => k != vk && !PhysicallyDown(k));
+            if (heldHotkey != null && !heldHotkey.Slots.All(SlotHeld)) heldHotkey = null;
+            var repeat = keysDown.Contains(vk) && PhysicallyDown(vk);
+            keysDown.Add(vk);
+            if (repeat) return;
+            if (vk == 0x1B)
+            {
+                if (escapeArmed || heldHotkey != null) Emit("escape", heldHotkey != null ? heldHotkey.Name : "");
+                return;
+            }
+            var held = HeldCombo();
+            if (heldHotkey == null)
+            {
+                if (held == null || !InCombo(held, vk)) return;
+                heldHotkey = held;
+                Emit("down", held.Name);
+                if (held.MasksMenu) hookWork.Add(MaskMenuKey);
+            }
+            else if (held != null && held != heldHotkey && held.Slots.Count > heldHotkey.Slots.Count && InCombo(held, vk))
+            {
+                heldHotkey = held;
+                Emit("upgrade", held.Name);
+                if (held.MasksMenu) hookWork.Add(MaskMenuKey);
+            }
+            else if (!InCombo(heldHotkey, vk))
+            {
+                // Another key with the combo held: right away it is a Windows shortcut (Ctrl+Win+→); later, a
+                // stray key. Voice anywhere tells them apart. The combo stays tracked, so letting go is still reported.
+                Emit("abort", heldHotkey.Name);
+            }
+        }
+
+        static IntPtr KeyProc(int code, IntPtr wParam, IntPtr lParam)
+        {
+            if (code >= 0)
+            {
+                var info = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                var injected = (info.flags & 0x10) != 0;
+                if ((!injected || acceptInjectedKeys) && info.dwExtraInfo != Marker)
+                {
+                    var msg = wParam.ToInt32();
+                    var down = msg == 0x100 || msg == 0x104;
+                    if (down || msg == 0x101 || msg == 0x105)
+                    {
+                        OnKey(info.vkCode, down);
+                        // Cancelling should not also close the dialog or edit underneath, nor turn Ctrl+Esc into the
+                        // Start menu while the combination is held. Ctrl+Alt+Esc (computer use's stop key) gets through.
+                        if (info.vkCode == 0x1B && (heldHotkey != null || (escapeArmed && !(AnyHeld(0xA2, 0xA3) && AnyHeld(0xA4, 0xA5))))) return new IntPtr(1);
+                    }
+                }
+            }
+            return Native.CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+        }
+
+        static bool StartKeyHook()
+        {
+            if (keyHook != IntPtr.Zero) return true;
+            var ready = new ManualResetEvent(false);
+            var thread = new Thread(() =>
+            {
+                keyThread = Native.GetCurrentThreadId();
+                keyProc = KeyProc;
+                keyHook = Native.SetWindowsHookEx(13, keyProc, Native.GetModuleHandle(null), 0);
+                ready.Set();
+                if (keyHook == IntPtr.Zero) return;
+                Native.MSG msg;
+                while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { }
+                Native.UnhookWindowsHookEx(keyHook);
+                keyHook = IntPtr.Zero;
+                keysDown.Clear();
+                heldHotkey = null;
+            });
+            thread.IsBackground = true;
+            thread.Start();
+            ready.WaitOne(2000);
+            return keyHook != IntPtr.Zero;
+        }
+
+        static void StopKeyHook()
+        {
+            if (keyHook != IntPtr.Zero) Native.PostThreadMessage(keyThread, 0x0012, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        /** {hotkeys:[{name, keys:[[vk, vk…], …]}], acceptInjected}; an empty list stops listening. */
+        static object WatchKeys(Dictionary<string, object> r)
+        {
+            var list = new List<Hotkey>();
+            object v;
+            if (r.TryGetValue("hotkeys", out v) && v != null)
+            {
+                foreach (var item in (IEnumerable)v)
+                {
+                    var d = (Dictionary<string, object>)item;
+                    var slots = new List<uint[]>();
+                    foreach (var slot in (IEnumerable)d["keys"])
+                    {
+                        var codes = new List<uint>();
+                        foreach (var code in (IEnumerable)slot) codes.Add(Convert.ToUInt32(code));
+                        if (codes.Count > 0) slots.Add(codes.ToArray());
+                    }
+                    if (slots.Count == 0) continue;
+                    var masks = slots.Any(s => s.Any(k => k == 0x5B || k == 0x5C || k == 0xA4 || k == 0xA5 || k == 0x12));
+                    list.Add(new Hotkey { Name = Convert.ToString(d["name"]), Slots = slots, MasksMenu = masks });
+                }
+            }
+            acceptInjectedKeys = Bool(r, "acceptInjected", false);
+            hotkeys = list;
+            if (list.Count == 0)
+            {
+                StopKeyHook();
+                return new Dictionary<string, object> { { "watching", false } };
+            }
+            return new Dictionary<string, object> { { "watching", StartKeyHook() } };
+        }
+
         static int Main(string[] args)
         {
             try { if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDpiAwareness(2); }
             catch { try { Native.SetProcessDPIAware(); } catch { } }
             WatchMouse();
+            StartHookWorker();
             var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
-            var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
-            stdout.AutoFlush = false;
+            output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+            output.AutoFlush = false;
             string line;
             while ((line = stdin.ReadLine()) != null)
             {
@@ -149,8 +392,7 @@ namespace CellarComputer
                     var inner = err is System.Reflection.TargetInvocationException && err.InnerException != null ? err.InnerException : err;
                     reply = Json.Serialize(new Dictionary<string, object> { { "id", id }, { "ok", false }, { "error", inner.Message }, { "kind", inner is HelperError ? "user" : inner.GetType().Name } });
                 }
-                stdout.WriteLine(reply);
-                stdout.Flush();
+                WriteLine(reply);
             }
             return 0;
         }
@@ -173,7 +415,7 @@ namespace CellarComputer
                 case "click": Click(Int(r, "x"), Int(r, "y"), Str(r, "button", "left"), Int(r, "count", 1), Int(r, "ms", 120), Keys(r, "hold")); return true;
                 case "drag": Drag(Int(r, "x1"), Int(r, "y1"), Int(r, "x2"), Int(r, "y2")); return true;
                 case "scroll": Scroll(Int(r, "x"), Int(r, "y"), Int(r, "dx", 0), Int(r, "dy", 0)); return true;
-                case "type": TypeText(Str(r, "text", ""), Int(r, "delay", 6)); return true;
+                case "type": TypeText(Str(r, "text", ""), Int(r, "delay", 6), Bool(r, "shiftEnter", false)); return true;
                 case "keys": PressCombo(Keys(r, "keys"), Int(r, "repeat", 1)); return true;
                 case "element": return ElementInfo(Int(r, "n"));
                 case "focusElement": FocusElement(Int(r, "n")); return true;
@@ -183,6 +425,11 @@ namespace CellarComputer
                 case "window": return WindowAction(new IntPtr(Long(r, "hwnd")), Str(r, "action", "focus"));
                 case "read": return ReadText(new IntPtr(Long(r, "hwnd", 0)), Int(r, "maxChars", 8000), Bool(r, "all", false), Int(r, "timeout", 4000));
                 case "apps": return Apps();
+                case "watchKeys": return WatchKeys(r);
+                case "armEscape": escapeArmed = Bool(r, "on", false); return true;
+                case "paste": return Paste(Str(r, "text", ""), Int(r, "wait", 3000), Bool(r, "keep", false));
+                case "selection": return Selection(Int(r, "wait", 3000), Bool(r, "copy", false));
+                case "notificationState": { int state; return Native.SHQueryUserNotificationState(out state) == 0 ? state : 0; }
                 default: throw new HelperError("Unknown command: " + cmd);
             }
         }
@@ -614,6 +861,9 @@ namespace CellarComputer
                 if (expand != null && (ExpandCollapseState)expand == ExpandCollapseState.Expanded) states.Add("expanded");
                 else if (expand != null && (ExpandCollapseState)expand == ExpandCollapseState.Collapsed) states.Add("collapsed");
                 f.State = string.Join(", ", states.ToArray());
+                // Layout wrappers with nothing to say only add boxes over the text and lines to the list.
+                if ((type == ControlType.Group || type == ControlType.Pane || type == ControlType.Separator || type == ControlType.Image)
+                    && f.Name.Length == 0 && string.IsNullOrEmpty(f.Value) && f.State.Length == 0 && !f.Focused) continue;
                 // A box around a whole page or editor hides more than it shows; those get only a number.
                 f.Big = (long)shown.Width * shown.Height > (long)visible.Width * visible.Height * 0.4;
                 f.Window = window.ToInt64();
@@ -859,19 +1109,41 @@ namespace CellarComputer
             var element = WithTimeout(() =>
             {
                 var e = AutomationElement.FromPoint(new System.Windows.Point(x, y));
-                return new Dictionary<string, object> { { "name", e.Current.Name ?? "" }, { "role", RoleName(e.Current.ControlType) }, { "password", e.Current.IsPassword } };
+                var found = new Dictionary<string, object> { { "name", e.Current.Name ?? "" }, { "role", RoleName(e.Current.ControlType) }, { "password", e.Current.IsPassword } };
+                if (e.Current.IsPassword) return found;
+                // The link around a thumbnail or a line of text: its name and address say what the pointer is on.
+                var link = e;
+                for (int i = 0; i < 4 && link != null && link.Current.ControlType != ControlType.Hyperlink; i++) link = TreeWalker.ControlViewWalker.GetParent(link);
+                object pattern;
+                if (link != null && link.Current.ControlType == ControlType.Hyperlink)
+                {
+                    found["link"] = Clip((link.Current.Name ?? "").Trim(), 300);
+                    if (link.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) found["url"] = Clip(((ValuePattern)pattern).Current.Value ?? "", 600);
+                }
+                else if (e.TryGetCurrentPattern(ValuePattern.Pattern, out pattern))
+                {
+                    found["value"] = Clip(((ValuePattern)pattern).Current.Value ?? "", 300);
+                }
+                return found;
             }, 1500, out timedOut);
             if (element != null) info["element"] = element;
             return info;
+        }
+
+        static string Clip(string text, int max)
+        {
+            return text.Length > max ? text.Substring(0, max) : text;
         }
 
         static object FocusedInfo()
         {
             var fg = Native.GetForegroundWindow();
             var pid = fg == IntPtr.Zero ? 0u : WindowPid(fg);
+            var rect = fg == IntPtr.Zero ? Rectangle.Empty : WindowRect(fg);
             var info = new Dictionary<string, object> {
                 { "hwnd", fg.ToInt64() }, { "pid", pid }, { "process", pid == 0 ? "" : ProcessName(pid) },
                 { "title", fg == IntPtr.Zero ? "" : WindowTitle(fg) }, { "cellar", excluded.Contains(pid) },
+                { "rect", RectObj(rect.X, rect.Y, rect.Width, rect.Height) },
             };
             bool timedOut;
             var element = WithTimeout(() =>
@@ -1091,12 +1363,19 @@ namespace CellarComputer
             Send(input);
         }
 
-        static void TypeText(string text, int delay)
+        /** shiftEnter: line breaks as Shift+Enter, which chat apps take as a new line instead of "send". */
+        static void TypeText(string text, int delay, bool shiftEnter)
         {
             foreach (var c in text)
             {
                 if (c == '\r') continue;
-                if (c == '\n') { SendKey(0x0D, true, false); SendKey(0x0D, false, false); }
+                if (c == '\n')
+                {
+                    if (shiftEnter) SendKey(0x10, true, false);
+                    SendKey(0x0D, true, false);
+                    SendKey(0x0D, false, false);
+                    if (shiftEnter) SendKey(0x10, false, false);
+                }
                 else if (c == '\t') { SendKey(0x09, true, false); SendKey(0x09, false, false); }
                 else { SendUnicode(c, true); SendUnicode(c, false); }
                 if (delay > 0) Thread.Sleep(delay);
@@ -1112,6 +1391,183 @@ namespace CellarComputer
                 for (int i = keys.Count - 1; i >= 0; i--) { SendKey(keys[i].Key, false, keys[i].Value); Thread.Sleep(8); }
                 if (repeat > 1) Thread.Sleep(40);
             }
+        }
+
+        static void CtrlAnd(ushort vk)
+        {
+            PressCombo(new List<KeyValuePair<ushort, bool>> { new KeyValuePair<ushort, bool>(0x11, false), new KeyValuePair<ushort, bool>(vk, false) }, 1);
+        }
+
+        /** Waits until the person has let go of Ctrl, Alt, Shift and Win, so an injected Ctrl+V is not Win+Ctrl+V. */
+        static bool WaitModifiersUp(int ms)
+        {
+            var timer = Stopwatch.StartNew();
+            while (true)
+            {
+                var held = false;
+                foreach (var vk in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) if ((Native.GetAsyncKeyState(vk) & 0x8000) != 0) held = true;
+                if (!held) return true;
+                if (timer.ElapsedMilliseconds >= ms) return false;
+                Thread.Sleep(15);
+            }
+        }
+
+        // ---------- clipboard (Voice anywhere) ----------
+
+        /** Our text on the clipboard; notices when the app being pasted into reads it. */
+        class PasteData : System.Windows.Forms.DataObject
+        {
+            public volatile bool Armed;
+            public volatile bool Read;
+
+            public override object GetData(string format, bool autoConvert)
+            {
+                if (Armed) Read = true;
+                return base.GetData(format, autoConvert);
+            }
+        }
+
+        /** Lets COM calls into our clipboard data through while waiting: the app pasting reads it from this thread. */
+        static void Pump(int ms)
+        {
+            var timer = Stopwatch.StartNew();
+            do
+            {
+                System.Windows.Forms.Application.DoEvents();
+                Thread.Sleep(5);
+            } while (timer.ElapsedMilliseconds < ms);
+        }
+
+        /** Everything on the clipboard that can be read, copied out so it survives being replaced. Null when it was empty. */
+        static System.Windows.Forms.DataObject SnapshotClipboard()
+        {
+            System.Windows.Forms.IDataObject current = null;
+            try { current = System.Windows.Forms.Clipboard.GetDataObject(); } catch { }
+            if (current == null) return null;
+            string[] formats;
+            try { formats = current.GetFormats(false); } catch { return null; }
+            var copy = new System.Windows.Forms.DataObject();
+            var any = false;
+            foreach (var format in formats)
+            {
+                try
+                {
+                    var data = current.GetData(format, false);
+                    if (data == null) continue;
+                    copy.SetData(format, false, data);
+                    any = true;
+                }
+                catch { }
+            }
+            return any ? copy : null;
+        }
+
+        static void RestoreClipboard(System.Windows.Forms.DataObject saved)
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    if (saved == null) System.Windows.Forms.Clipboard.Clear();
+                    else System.Windows.Forms.Clipboard.SetDataObject(saved, true, 3, 40);
+                    return;
+                }
+                catch (ExternalException) { Thread.Sleep(40); }
+            }
+        }
+
+        static object RunSta(Func<object> work, int ms, string what)
+        {
+            object result = null;
+            Exception error = null;
+            var thread = new Thread(() => { try { result = work(); } catch (Exception e) { error = e; } });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+            if (!thread.Join(ms)) throw new HelperError(what + " took too long.");
+            if (error != null) throw error;
+            return result;
+        }
+
+        /**
+         * Pastes text where the keyboard focus is, then puts back whatever was on the clipboard — once the
+         * app has read ours (or after 1.5 s), and only if nothing else was copied meanwhile. Marked so that
+         * Windows clipboard history and cloud clipboard skip it.
+         */
+        static object Paste(string text, int wait, bool keep)
+        {
+            if (string.IsNullOrEmpty(text)) throw new HelperError("Nothing to paste.");
+            if (!WaitModifiersUp(wait)) throw new HelperError("Let go of Ctrl, Alt, Shift and Win so the text can be pasted.");
+            return RunSta(() =>
+            {
+                var saved = keep ? null : SnapshotClipboard();
+                var data = new PasteData();
+                data.SetData(System.Windows.Forms.DataFormats.UnicodeText, false, text);
+                var zero = BitConverter.GetBytes(0);
+                data.SetData("ExcludeClipboardContentFromMonitorProcessing", false, new MemoryStream(zero));
+                data.SetData("CanIncludeInClipboardHistory", false, new MemoryStream(zero));
+                data.SetData("CanUploadToCloudClipboard", false, new MemoryStream(zero));
+                System.Windows.Forms.Clipboard.SetDataObject(data, keep, 5, 40);
+                Pump(30);
+                data.Armed = true;
+                CtrlAnd(0x56);
+                if (keep) return new Dictionary<string, object> { { "read", false }, { "restored", false } };
+                var timer = Stopwatch.StartNew();
+                while (!data.Read && timer.ElapsedMilliseconds < 1500) Pump(10);
+                var read = data.Read;
+                if (read) Pump(150);
+                data.Armed = false;
+                var ours = false;
+                try { ours = System.Windows.Forms.Clipboard.ContainsText() && System.Windows.Forms.Clipboard.GetText() == text; } catch { }
+                // Someone copied something else meanwhile (the person, a clipboard tool): leave theirs alone.
+                if (ours) RestoreClipboard(saved);
+                return new Dictionary<string, object> { { "read", read }, { "restored", ours } };
+            }, 15000, "Pasting");
+        }
+
+        static Dictionary<string, object> SelectionResult(string text, string source)
+        {
+            return new Dictionary<string, object> { { "text", text }, { "source", source } };
+        }
+
+        /**
+         * The selected text where the keyboard focus is: UI Automation first (no side effects), then —
+         * only when asked, because some apps treat Ctrl+C as something else — Ctrl+C with the clipboard
+         * put back afterwards.
+         */
+        static object Selection(int wait, bool copyFallback)
+        {
+            bool timedOut;
+            var viaUia = WithTimeout(() =>
+            {
+                var e = AutomationElement.FocusedElement;
+                if (e == null) return null;
+                if (e.Current.IsPassword) return "\u0000";
+                object pattern;
+                if (!e.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) return null;
+                var sb = new StringBuilder();
+                foreach (var range in ((TextPattern)pattern).GetSelection()) sb.Append(range.GetText(20000));
+                return sb.ToString();
+            }, 1200, out timedOut);
+            if (viaUia == "\u0000") return SelectionResult("", "password");
+            if (viaUia != null) return SelectionResult(viaUia, "uia");
+            if (!copyFallback) return SelectionResult("", "none");
+            if (!WaitModifiersUp(wait)) return SelectionResult("", "keys-held");
+            var copied = (string)RunSta(() =>
+            {
+                var saved = SnapshotClipboard();
+                var before = Native.GetClipboardSequenceNumber();
+                CtrlAnd(0x43);
+                var timer = Stopwatch.StartNew();
+                while (Native.GetClipboardSequenceNumber() == before && timer.ElapsedMilliseconds < 400) Pump(10);
+                if (Native.GetClipboardSequenceNumber() == before) return null;
+                Pump(30);
+                string text = null;
+                try { if (System.Windows.Forms.Clipboard.ContainsText()) text = System.Windows.Forms.Clipboard.GetText(); } catch { }
+                RestoreClipboard(saved);
+                return text;
+            }, 5000, "Reading the selection");
+            return SelectionResult(copied ?? "", copied == null ? "none" : "copy");
         }
     }
 }
