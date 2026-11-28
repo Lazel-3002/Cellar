@@ -19,6 +19,9 @@ Source of truth for milestone goals. The original Milestone 1 plan is at
 | **M10 Computer use** | The model sees the Windows desktop and works the mouse and keyboard in the user's own apps, with numbered controls for small models, an on-screen bar, and approvals for anything that sends, buys or deletes | ✅ Built 2026-09-23 (not released yet) |
 | **M11 Image** | Generate and edit pictures locally with Qwen Image 2.1: references on the left, a canvas you can mark up in the middle, settings on the right; Design, Chat and Cowork can make and edit images too | ✅ Built 2026-09-25 (not released yet) |
 | **M12 Benchmark** | Measure the models on this computer: reasoning, tool use, long agent tasks, making things, finding bugs in Cellar's own code, following instructions, and speed; a leaderboard, run details with every transcript, and a local judge model for open-ended work | 📝 Planned 2026-09-25 |
+| **M13 Voice anywhere** | Talk into any app, VoiceOS-style but local: hold Ctrl+Win to dictate (cleaned up, pasted at the cursor), Alt+Win to ask about the screen or what the mouse is on (or rewrite the selection), Ctrl+Alt+Win to have it done with computer use; a bar at the bottom of the screen, your own instructions, local history | ✅ Built 2026-10-11 (not released yet) |
+| **M14 Local API server** | Other apps on this computer see Cellar's models as an Ollama (`:11434`) and an LM Studio (`:1234`), with OpenAI routes too | ✅ Built 2026-11-04 (not released yet) |
+| **M15 Train** | Optional, set up on request: LoRA fine-tuning of small models (up to ~8B) on this GPU from your own data or chats; adapters load on top of the GGUFs you already have, compared in Playground and Benchmark | ✅ Steps 1–4 built 2026-11-12 (not released yet) |
 
 Product goal throughout: behave almost 1:1 like Claude Desktop (Chat / Cowork / Code), but every model runs locally — built-in llama.cpp, Ollama, LM Studio, Unsloth Studio, or any OpenAI-compatible server — with LM Studio-grade control over how models load. Cellar keeps its own logo; no Anthropic branding.
 
@@ -53,6 +56,7 @@ Cowork mode on the home screen starts a task: pick a folder (or a project's inst
   - Tolerant argument handling: loose JSON repair, name aliases (`ReadFile`, `functions.read_file`), argument aliases, zod validation with readable errors fed back to the model.
   - Step limit (default 40, then "Paused… reply continue"), loop detection (4 identical calls stop the task; the counter resets after any change), empty-reply nudge, cancel everywhere (model stream, approvals, running commands).
   - Context: tool output sized to ~30% of the window; older results trimmed first, then earlier work is summarized into a `compaction` part placed in front of the latest request; a clear error when even that cannot fit.
+  - Auto-compact (Settings → Models → Context window, on by default, 80% of the window): earlier work is summarized at the threshold instead of only once a request would not fit. The token estimate (`chars / 3.6`) is corrected from the prompt size each round reports, and a "request exceeds the context size" refusal from the server compacts and re-sends the request (up to twice) instead of failing the turn. Plain chats summarize the previous turns before the request rather than cutting turns out of the middle. A failed early summary is skipped while the request still fits.
 - **Tools** (`src/main/agent/tools/`): `list_dir`, `read_file` (text plus PDF/DOCX/PPTX/XLSX extraction, paged), `write_file`, `edit_file` (exact unique match, CRLF-aware), `glob`, `grep`, `todo_write`, `run_command` (Windows PowerShell, UTF-8 output, timeout, process-tree kill), `web_search` (DuckDuckGo HTML with Brave fallback, or SearXNG JSON; retried with 1s/2s/4s backoff and a longer wait on HTTP 429, results cached per query for 1h, each result tagged with its source engine), `web_fetch` (readable text + links, PDFs), `create_docx` (Markdown → Word via `docx`), `create_xlsx` (`exceljs`, header row + formulas), `create_pptx` (`pptxgenjs`, title/bullets/notes), `create_pdf` (Markdown → HTML → Chromium `printToPDF` in an offline, script-free window).
 - **Containment:** `Workspace.resolve` refuses paths outside the folder, including `..`, other drives, UNC/device paths, drive-relative paths, alternate data streams, reserved device names and junctions/symlinks that lead elsewhere. Plan mode removes edit and command tools. Commands always ask unless "Always allow commands" was chosen for that task. `web_fetch` asks for URLs that did not come from the user or a search result (blocks data exfiltration through crafted URLs) and refuses local/private addresses; redirects are re-checked. The Files panel only reveals, never runs, executables and scripts. Switching one task's mode never changes the default for new tasks.
 - **Permissions:** Ask / Auto-accept edits / Plan only, chosen on the home composer (default for new tasks) and per task. Inline approval cards show the file content, a line diff for edits, the command or the URL, with Allow, Allow-all (edits / commands / that site) and Deny with an optional note for the model.
@@ -971,6 +975,18 @@ Real software (`scripts/computer-smoke.mjs`, throwaway profile, Ollama qwen3.5:9
   tsconfig needs a `declare module '*.cs?raw'` for it.
 
 
+## Computer use with a decision model — built (2026-11-28); Kev-4B measured on made-up screens
+
+Idea (the user's): a small chat model plus an open-weight "System One" decision model (as in TypeSafe's Jev, but local) should do computer use faster than the chat model alone.
+
+- **Setting** `computerDecisionMode`: `llm` (default) | `hybrid` (the chat model gets `computer_auto(goal, texts, max_steps)`) | `decision` (no chat model: the message is the goal, quoted text may be typed; no auto title or follow-ups).
+- **Code:** `shared/decision.ts` (options, questions of at most 40 with a final round), `main/computer/quick.ts` (the loop), `main/computer/decision-server.ts` (its own llama-server, `POST /v1/systemone`, idle stop after 5 minutes). Decision models are recognised by the GGUF key `{arch}.decision.type` and hidden from chat model lists.
+- **Stops** when under the confidence threshold (default 40%), when a step changes nothing, before a click whose name looks like sending, paying or deleting, and in a blocked app. Unnamed, disabled and password controls are never offered.
+- **Kev-4B Q4_K_M on b12588-mix, CPU only (2026-11-28):** the request and reply shapes match; it accepted 255 options in one question. On 18 made-up screens through `decide()` it picked right 14 times (3 misses handed back, 1 wrong click); at the 40% default it clicked no wrong control and 12 right ones. The two goal-reached screens scored 0.86 and 0.99, unreached ones at most 0.46. CPU time per decision: about 3-5 s at 10-18 controls, 8 s at 33, 31 s at 113, so the CPU setting is too slow for real use.
+- **GPU (RTX 5060 8 GB, same screens and picks):** about 0.13-0.2 s per decision at 10-18 controls, 0.3 s at 33, 0.8-1 s at 113; a worst case of 150 long-named controls took 6.3 s. The first settings (`-c 16384 -ub 4096`) took 6.5 GB; now `-c 8192 -b 2048 -ub 1024 -np 1` takes 4.4 GB, and questions are cut at 2000 characters of options so each fits the micro-batch.
+- **Still to verify:** a run that clicks in a real app, accuracy on real screens, the Settings page by eye, and sharing the card with a chat model (about 2.5 GB is left; the decision server is not counted by `maxLoadedModels` or the fit logic).
+- **Not built:** screenshots for the decision model (text only), a YOLO detector for canvases, a benchmark comparing the three modes.
+
 ## M11 Image — built (2026-09-25, not released yet)
 
 The user found Qwen Image 2.1 in Model Hub search, downloaded it, and asked for a place to use it. Their sketch: reference images on the left, the image in the middle where you can draw on it to point at what to change ("remove the bracelet I circled in red, make the thing in yellow bigger"), model settings on the right, and Design able to use it.
@@ -1010,6 +1026,11 @@ Unsloth's suggested settings: 20 steps, cfg 6.0, euler, 1024×1024; aspect ratio
 - **Engine updates:** the Image settings show "Update to <tag>" when a newer build exists (checked hourly); installing unpacks next to the working build and swaps it in only when complete, and refuses while a picture is being made.
 - **Save As… and Edit in Image… names:** two regexes had lost their backslashes (every letter except "w" became "-"; "arrow" lost "ow").
 - Engine `master-919-19bbbca` measured: 1024×1024 at 20 steps in 68 s, a marked edit in 116 s, GPU decode clean.
+
+### Follow-ups (2026-10-13)
+- **Text encoder is a choice:** Image settings have a **Text encoder** picker (`imageEncoder`) listing every Qwen3-VL GGUF in the models folder; the default is still Unsloth's. Edits take the vision part from the chosen encoder's own folder.
+- **Picture models are told apart by content:** a GGUF with `general.architecture` (a language or vision model) is never offered as the picture model; picture files have none (`parseGgufArchitecture`, cached per file version). AtomicChat's `Qwen-Image-2.1-Turbo-Uncensored-GGUF` is an abliterated Qwen3-VL **text encoder** with its mmproj, not a denoiser; before this it was offered as one, and as the default when no model was picked.
+- `tests/unit/image.test.ts` covers the header parser and discovery on a temporary models folder. Not yet run through sd-cli with a Turbo denoiser (that needs the Turbo denoiser file and a newer engine build).
 
 ### Known gaps
 - The CUDA VAE decode left a white block on the brightest highlight (CPU decode was clean). Reported as leejet/stable-diffusion.cpp#2050 and fixed upstream by #2054 in `master-914`; the issue's repro on `master-919-19bbbca` (RTX 5060) now has 0 white pixels under the lantern (497 before). **Clean decode** stays for older builds.
@@ -1057,6 +1078,7 @@ The user compared two local models by hand (Qwen3.8-35B-A3B-Distill against Qwen
 
 **Found along the way (2026-09-26).**
 - *Multi-token prediction.* Qwen3.5/3.6/3.8 GGUFs from the MTP repos carry their own draft layers (`<arch>.nextn_predict_layers = 1`), but Cellar never passed `--spec-type draft-mtp`, so they ran at plain speed. It now does, when the file has the layers and llama.cpp is b10685 or newer (a Load settings switch, on by default; a draft model or the user's own `--spec-type` wins). GGUF summaries carry a version so cached ones are read again. Measured with the Quick benchmark on Qwen3.6-35B-A3B-MTP: 39.7 → 49.9 tok/s, the same 94%.
+- *Separate MTP drafters (2026-09-30).* Gemma 4 ships its MTP head as its own file (`mtp-gemma-4-*.gguf`, ~250 MB, beside the quant or in an `MTP/` folder), so the model file has no `nextn_predict_layers` and the switch never showed (reported on Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP). Downloads now bring the drafter along; the library links it to the model in the same folder (or the parent of `MTP/`, schema 15 `local_models.mtp_path`); the switch shows for it and loads with `-md <drafter> --spec-type draft-mtp`; the memory estimate counts its weights on the GPU. Deleting the model removes the drafter unless another model uses it. Speed not yet measured.
 - *First Quick results (thinking on, the user's preset):* Qwen3.6-35B-A3B-MTP 94% in ~12 min (~26K tokens); Qwen3.8-35B-A3B-Distill 94% in 4.4 min (8.6K tokens, reasoning in a few hundred characters where Qwen3.5-9B spent 40,000 on √196). Single runs: each model failed a different task than on its previous run, which is what repeats are for.
 - *Full results, 2026-09-26 (thinking on, the user's preset, MTP on, one pass each):*
 
@@ -1084,3 +1106,268 @@ The user compared two local models by hand (Qwen3.8-35B-A3B-Distill against Qwen
   The Tool use misses are the same every time: it translates "Good morning" as "Good Morgen" (probably the 1-bit quant) and sometimes searches twice where the grader wants one. With the sampling above no loop appeared (most repeats of one line: 7), and the loop guard never fired. Compared with the 35B models: Qwen3.6 14/14 and Distill 10/14 on Coding, both 12/12 on Tool use.
 - *Where the sampling lives.* It is in Strata's run config (`sampling` block), because for a custom connection Cellar sends only temperature, top-p, max tokens, seed, presence and frequency penalty. Top-k, min-p and repeat penalty are not sent (Strata names the last `repetition_penalty`). Sending them to custom connections is not done yet.
 - *Not done:* Bug hunting on Strata, images (Strata's vision is off in this setup, and Cellar's name guess says no vision), and the Design page with this model.
+
+**Qwen3.6-35B-A3B tuned for this PC (2026-11-03).** The user asked for the 35B "at fullest capabilities" on the RTX 5060 8 GB (PCIe 4.0 x8), Ryzen 5 7500F (6 cores / 12 threads, AVX-512), 32 GB DDR5-6000, llama.cpp b12052. The file is Unsloth's UD-Q4_K_M (21.1 GB: 18.7 GB of experts, 0.46 GB per layer; 2.4 GB of everything else; layer 40 is the MTP layer). Measured with a scratch llama-server and a client that runs a code, a prose and a thinking chat plus an 8K-token prompt, with the user's sampling (temp 0.6, top-p 0.95, min-p 0.05, presence 1, repeat 1.05) or greedy for A/B runs:
+
+| | Writes (user's sampling) | Reads an 8K prompt |
+|---|---|---|
+| The user's preset (32K, q8_0 KV, fit, MTP off) | 41.9 tok/s | 478 tok/s (16.6 s) |
+| Tuned, 32K | **56.5 tok/s** (code 60, prose 49, thinking 61) | **1,105 tok/s** (7.1 s) |
+| Tuned, 128K (vision on the CPU possible: 54.9 greedy) | **52.6 tok/s** | 395 tok/s |
+| 262K, q4_0 KV (greedy) | 38.7 tok/s | 349 tok/s |
+
+What changed, and why:
+- *MTP crashed at warm-up.* `--fit` sizes the model before the MTP draft context exists, so the draft's KV and compute buffers (~440 MiB at 32K, up to ~1.1 GB at 262K) are never counted. With the default 1,024 MiB margin the load ran out of VRAM at warm-up (`CUDA error: out of memory` in `ggml_backend_cuda_synchronize`) depending on how much VRAM DWM held at that moment (2.5 GB "dedicated" at night, which nvidia-smi does not show). The user's own log shows MTP switched off two minutes after the first try on 2026-10-13. Cellar now adds `mtpFitExtraMiB(context)` to the fit margin (512 MiB + 3 KiB per token past 32K) and gives the draft context the model's KV types (`-ctkd`/`-ctvd`; f16 by default, 256 MiB instead of 136 at 128K).
+- *Draft length 2 when experts spill into RAM.* Every token the model checks reads its own 8 experts from RAM, so a rejected guess costs almost a whole token. With llama.cpp's default of 3, prose at the user's temperature kept 45% of the drafts and ran slower than no drafting (39 vs 42 tok/s); 2 was best everywhere (prose 46, code 55, thinking 59). A confidence cut-off (`--spec-draft-p-min 0.5/0.75`) and probabilistic draft sampling did not help.
+- *Bigger prompt batches, smaller as the context grows.* The GPU reads a prompt by streaming the RAM experts (16 GB) over PCIe once per batch: at the default 512 that is 1.2 s per 512 tokens, exactly the 478 tok/s seen. 2048 reads at 1,105 tok/s; 4096 needs a 1.3 GB compute buffer and ran out of memory. The compute buffer grows with batch × context (the attention mask, and flash attention's f16 copies of a quantized KV), so 1024 at 128K pushed attention layers to the CPU (45 tok/s; 512: 54). `moeSpillBatch(context)`: 2048 up to 32K, 1024 up to 64K (56.2 tok/s, 688 tok/s reading), llama.cpp's 512 beyond.
+- *Where it applies.* `ServerLaunch.moeSpill` is set when a model has experts and either the user keeps experts on the CPU or the file is bigger than the VRAM budget. The user's own batch, ubatch and `--spec-draft-n-max` always win.
+- *The user's preset.* Switched on MTP and set Threads to 10 for this model (Cellar was closed; backup `%APPDATA%\Cellar\cellar-before-qwen-tuning-2026-11-03.db`); context left at 32K. Cellar then builds exactly the measured 32K command: `-c 32768 --fit on --fit-target 1536 -fa on -ctk q8_0 -ctv q8_0 -t 10 -b 2048 -ub 2048 --load-mode mlock -np 1 --spec-type draft-mtp -ctkd q8_0 -ctvd q8_0 --spec-draft-n-max 2`. For 128K (all capabilities, vision included, 52.6 tok/s) only Context length needs changing.
+
+Tried and not adopted:
+- *llama.cpp's expert cache* (`--moe-cache-mib`, b12052's `llama-moe-cache.cpp`, the Strata idea of a VRAM cache of hot experts). Strata's layout (all experts in RAM, 3 GB cache): 43 tok/s, below 56 for the same VRAM as fixed expert layers. With `--fit` the cache confuses the fit, which then moves whole layers off the GPU (24 tok/s).
+- *Threads.* 6 (the default) 55.4, 8 58.6, 10 **59.4**, 12 59.2 (greedy). SMT helps this CPU by ~7%; not made a default, since it depends on the CPU (hybrid Intel cores may lose). Set Threads to 10 in Load settings on this PC.
+- *`--no-host`* (lets llama.cpp repack the RAM experts for AVX-512): +1% writing, but prompts fell to 327 tok/s because the experts are no longer in pinned memory. `--prio 2` and `--poll 100`: no change. `--spec-draft-n-ubatch 512`: reserved the draft's buffer twice and ran out of memory.
+- *262K.* Possible with q4_0 KV at 39 tok/s (and 350 tok/s reading, so a full 262K prompt takes ~12 min); with q8_0 the KV and pinned experts exceed the RAM (`VirtualLock` failed). 128K is the practical "everything on" setting.
+- *Smaller weights for the experts in RAM.* An importance matrix from 33K tokens of other text (Strata docs, Cellar code; `llama-imatrix`, 85 s), then `llama-quantize --allow-requantize --tensor-type-file` on layers 0-35 only (the ones fit keeps in RAM); layers 36-40 and every non-expert tensor keep their exact bytes (same type = copied). Quality is KL divergence against the original on 8 × 2048 tokens of held-out text (ROADMAP prose):
+
+  | Experts in RAM | File | Writes (greedy / user's sampling) | Reads | Same top token | Mean KLD | PPL |
+  |---|---|---|---|---|---|---|
+  | Q4_K / Q5_K (the original) | 21.1 GB | **59.4 / 56.5** | 1,105 | – | – | 13.51 |
+  | IQ3_S gate/up, IQ4_XS down | 17.3 GB | 45.1 / 42.9 | 1,303 | 91.2% | 0.031 | 13.74 (+1.7%) |
+  | Q3_K gate/up, Q4_K down | 17.6 GB | **63.7 / 59.6** | 1,269 | 91.1% | 0.031 | 13.53 (+0.15%) |
+
+  The i-quants' CPU dot products (grid lookups) cost more than the bandwidth they save, so IQ3_S wrote 24% slower: with experts in RAM, the CPU path is compute-bound for i-quants. K-quants have cheap CPU kernels, so Q3_K turned the 22% fewer bytes into +5-7% writing, +15% prompt reading and 3.2 GB less RAM, at the same perplexity but with about 9% of next-token choices changed. For "fullest capabilities" the original stays the default; the Q3_K file is the opt-in speed variant. To rebuild it: the imatrix command above, then `llama-quantize --allow-requantize --imatrix imatrix.gguf --tensor-type-file types.txt --leave-output-tensor --token-embedding-type q8_0 <UD-Q4_K_M.gguf> <out.gguf> Q8_0 10` with `types.txt` setting `blk\.([0-9]|[12][0-9]|3[0-5])\.ffn_(gate|up)_exps=q3_k`, the same layers' `ffn_down_exps=q4_k`, layers 36-40 to their original types (gate/up `q4_k`; down `q5_k`, `q6_k` on 38-39) and `ssm_alpha|ssm_beta|ssm_conv1d=f32` (5.5 min).
+**Gemma 4 26B-A4B and GPT-OSS 20B on the same PC (2026-11-03, a quick pass).** Same scratch server and client (user's Qwen sampling, three chats and the 8K prompt), the user's contexts kept. Draft tokens (`LoadConfig.draftMax`, Auto = 2 when experts spill) was added to Load settings the same day.
+
+| | Writes | Reads an 8K prompt |
+|---|---|---|
+| Gemma 4 26B UD-Q4_K_XL + MTP drafter, 64K q8_0, user's preset | 51.1 tok/s | 601 tok/s |
+| Gemma, Cellar's spill defaults with the MTP fit margin (draft 2, ub 1024) | 48.3 | 944 |
+| Gemma, same + 10 threads | 52.4 | 947 |
+| **Gemma, no MTP fit margin, draft 2, ub 1024, 10 threads** | **55.9** (code 58, prose 49, thinking 61) | **980** |
+| Gemma, same with draft 3 (llama.cpp's default) | 52.8 | 960 |
+| Gemma without MTP | 43.7 | 1,053 |
+| GPT-OSS 20B (MXFP4 experts, F16 rest), 128K f16 KV, user's preset | 26.9 | 685 |
+| GPT-OSS, 128K q8_0 KV | 29.5 | 780 |
+| **GPT-OSS, 128K q8_0 KV, ub 1024, 10 threads** | **30.1** | **1,241** |
+| GPT-OSS, 64K q8_0 KV, ub 1024 | 32.8 | 1,399 |
+| GPT-OSS, 32K q8_0 KV, ub 2048 | 33.0 | 2,035 |
+
+- *The MTP fit margin is only for MTP layers inside the model.* Gemma's drafter is a separate file (`-md`), which `--fit` loads and counts like any draft model; the extra 608 MiB at 64K only pushed experts to RAM (52.4 → 55.9 without it). `buildServerArgs` now adds the margin only when there is no `mtpPath`.
+- *Draft 2 holds for Gemma too:* 3 helps code (54.6) but loses more on prose (41.7).
+- *GPT-OSS is RAM-bound.* At 128K its f16 KV (2.8 GB on the GPU, full attention on half the layers) left 2 of 24 layers' experts on the GPU. q8_0 KV halves that. Threads 6/8/10 made no difference (26.5–26.9): each token reads ~1.4 GB of MXFP4 experts from RAM. Bigger batches read prompts faster but write ~7% slower with f16 KV at 128K (less VRAM for experts); with q8_0 KV, ub 1024 is better on both. `--no-host` kept writing speed and dropped prompt reading to 108–143 tok/s.
+- *Presets changed* (backup `%APPDATA%\Cellar\cellar-before-gemma-oss-tuning-2026-11-03.db`): both Gemma 4 26B presets (unsloth and HauhauCS) Threads 10; GPT-OSS 20B flash attention on, q8_0 KV, batch/ubatch 1024, Threads 10, context left at 128K.
+
+**Fewer re-reads between messages (2026-11-28).** The user's agent sessions waited up to 321 s for the first token. A new message dropped the previous reply's thinking from the prompt (Cellar and the chat template both did), and Qwen 3.5-class MoE is hybrid in llama.cpp, so a changed prefix is read again. For templates with `preserve_thinking` (llama.cpp provider, detected in the GGUF), earlier replies now send their thinking and the request asks the template to keep it. When the history passes the auto-compact threshold (the window itself with auto-compact off), all older thinking is dropped at once before anything is shortened or summarized, and `stats.thinkingFrom` records that point.
+- *Checked:* unit tests, and the real Ornith-1.5-35B template rendered over a saved 128K coding session: at its four message boundaries the old prompts changed 55K, 63K, 1.7K and 28K estimated tokens from the end; the new ones changed none.
+- *Cost:* thinking fills the window faster. In that session it would pass the threshold around the third message, which still costs a long re-read.
+- *Not done:* no run against llama-server yet, so real cache reuse (`cache_n`) is unmeasured.
+
+## M13 Voice anywhere — built (2026-10-11, not released yet)
+
+The user asked whether Cellar could do "something like VoiceOS" (YC X25, voiceos.com): a voice layer over the whole desktop with Dictate (speak into any text field, cleaned up and formatted for the app), Edit (rewrite the selection by voice) and an Agent that uses the screen as context and acts across apps, asking before anything consequential. VoiceOS does it in the cloud for $29.99 a month; Cellar does it with whisper.cpp and local models. Decisions (2026-10-11): all three modes at once; hold **Ctrl+Win** to dictate and **Ctrl+Win+Alt** to edit or ask (both changeable); the clean-up is a choice in Settings (off, rules, or AI with a chosen model, on the processor or as loaded). Windows only, like Computer use.
+
+**How it works.**
+- *Keys* — the Computer-use helper (`computer/helper.cs`) grew a low-level keyboard hook (`watchKeys`). It counts only physical keys (injected ones only under `CELLAR_VOICE_ACCEPT_INJECTED=1`, for the smoke test) and reports `down` / `up` / `upgrade` / `abort` / `escape` as event lines with no request id on the same stdout — one lock for replies and events, and the hook callback only queues work, since Windows drops a slow hook. When a combination with Win or Alt goes down it taps the unassigned `vkE8`, so letting go opens neither Start nor a menu bar (AutoHotkey's MenuMaskKey trick). "Alt" is Left Alt: Right Alt is AltGr on Turkish keyboards. Another key with the combination held aborts (Ctrl+Win+→ still switches desktops), and the bar only appears 120 ms in, so that never flickers. Voice anywhere runs **its own helper process**: a computer-use step that times out kills its helper, and the hotkeys must survive that; it listens again, with backoff, when its helper exits.
+- *Recording* — the bar (`voice/anywhere/pill.ts`, `pages/VoicePill.tsx`, `#/voice`) is a non-focusable, always-on-top, content-protected window, created hidden when the feature is turned on, with `backgroundThrottling: false`; it owns the microphone. The streaming recorder moved out of `useDictation` into `lib/recorder.ts` (`StreamingRecorder`), shared by the composer and the bar; it can use a chosen microphone and falls back to the default one when that is unplugged. A quick tap (< 300 ms) keeps recording hands-free until the next tap; Esc cancels, and is kept from the app underneath while the bar is up.
+- *Inserting* — the helper's `paste` snapshots every clipboard format it can read, puts the text up as a DataObject marked `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` and `CanUploadToCloudClipboard = 0` (so it stays out of Win+V), waits until Ctrl, Alt, Shift and Win are physically up, sends Ctrl+V, and puts the old clipboard back once the target has read the text (its `GetData` is called through OLE, pumped on the STA thread) or after 1.5 s — and only if nothing else was copied meanwhile. "Typing" mode uses SendInput, with Shift+Enter for line breaks in chat apps. Password fields are refused when recording starts and again before inserting.
+- *Selection* — UI Automation's `TextPattern.GetSelection()` first; Ctrl+C (clipboard put back) only where that is safe: never in terminals, where Ctrl+C stops the running program, nor in code editors, which copy the whole line when nothing is selected and may have a built-in terminal focused.
+- *Clean-up* (`voice/anywhere/cleanup.ts`) — off; rules (`lightCleanup`: English and Turkish filler sounds, spacing, capitals, full stops; repeated words are kept because Turkish doubles words on purpose); or AI, a one-shot chat like Image's Improve prompt, with the app's tone (`appStyle`: casual and without a final full stop in chat apps, paragraphs in email, word for word in code editors and terminals; browsers by tab title), the dictionary, the speaker's own corrections, and the dictation between `"""` marks so it is never followed as an instruction. `acceptCleanup` rejects answers, fences and lengths outside 0.3–1.8×; anything wrong falls back to the rules. "Automatic" picks the smallest local chat model of 1.2–6.5 GB that can stop thinking.
+- *Edit* (`edit.ts`) — the chat model rewrites the selection; a question about it comes back as `ANSWER: …` and is shown instead of pasted.
+- *Chat model* (`model.ts`) — Edit and Ask use the default model, else a loaded one (no wait for a load), else the latest chat's, else the first; the composer's own pick lives in its window. Found on the first real try: this user never set a default model, so "use the default model" would have failed every Ask.
+- *Ask* (`ask.ts`) — a normal chat with that model and Chat's tools (web search, reminders, computer use and connectors as Settings allow), thinking off, titled with the request. It carries the window's text (UI Automation, as a `.txt` attachment), the named control under the mouse when the mouse is over that window ("point and ask"), and for vision models a screenshot of the window with the pointer marked. `ConversationSettings.voice` makes both chat paths add a "Voice request" system section (`voiceSection`); "answer briefly; put text meant for the field between `<insert>` tags" applies to the spoken turn only. The bar follows `chat:stream`: tool activity in words, approvals with Allow / Allow until done / Deny (`chat.approve`), Insert / Copy / Open in Cellar, and reading the answer aloud when asked. While computer use has the screen, the bar steps aside for its own.
+- *whisper* — `voice/whisper-server.ts` keeps the release's own `whisper-server` warm on 127.0.0.1 while Voice anywhere is on, started with the model, language and dictionary prompt and stopped after 10 idle minutes; `whisper-cli` loaded the model again for every preview tick and final pass. Any failure falls back to `whisper-cli` for 5 minutes. The dictionary is whisper's initial prompt for the composer mic too.
+- *History* — schema 16 `voice_history` (dictated, edited, asked; the last 500), listed in Settings → Voice → History with copy, open the chat and delete. Dictation is saved before it is pasted, so text that could not go in is still there.
+- *Three combinations (2026-10-11, the user's idea after first use).* **Ctrl+Win** types, **Alt+Win** asks (with text selected: Edit), **Ctrl+Alt+Win** does it on the computer — "open YouTube in Firefox", then Ctrl+Win to dictate the search, then Alt+Win "what is this video about?" while pointing at it. The hook needs no change: the combination with the most keys wins, and a key joining mid-hold sends `upgrade` (Ctrl+Win, then Alt → computer use, keeping what was said). Computer use is turned on for that one chat (`ConversationSettings.voice.mode = 'computer'`: the runner's tool list and `chatUsesTools`), whatever the global setting says — holding the keys is the opt-in — and still asks before anything that sends, buys or deletes. A model without tool calls is told so in the bar.
+- *Instructions and Enter.* Settings → Voice anywhere → **Instructions** go to the clean-up, Edit, and the Ask/computer voice note. The clean-up now knows the field it types into ("Firefox, “YouTube”, the text field “Search”") and may end with `<enter>` (`takeEnter`) when the instructions call for it ("press Enter after a web address or a search") or the person says "press Enter"; the controller presses Enter after pasting. Rules-only clean-up never presses Enter.
+- *Point and ask.* `pointInfo` now walks up to four parents to the link around what is under the mouse and returns its title and address (a YouTube thumbnail gives the video's title and URL) or a control's value, and the mouse counts over any window but Cellar's own (another app is named).
+- *One chat (the user, 2026-10-11: "my chats are filled with random BS").* Every Ask and computer-use request goes into one "Voice anywhere" chat (`voiceConversationId`; recreated if deleted) instead of a new chat each time. The spoken user message is recorded on the chat (`voice.messageId`), and both chat paths show the model only that message onward (`fromVoiceTurn`), so the hundredth request is as quick as the first and earlier screens never leak in; what is typed after it in Cellar continues that request. The brevity note and computer use apply to the spoken turn only (`isVoiceTurn`).
+- *Stopping (the user: "cancel mid way, it still controls it").* Esc and ✕ used to close the bar only: the chat behind it, computer use included, carried on. Now closing stops whatever is still answering or acting (Open in Cellar does not); a request cancelled while it was looking at the screen stops the chat it had just started; a new request stops the one still running. The hook swallowed every Esc while the bar was up, which also broke computer use's own stop key: Ctrl+Alt+Esc now gets through. And the hook trusts Windows' key state over its own list, so a key-up it never saw (a secure desktop, a lock screen) can no longer leave a key "held" — which could stop Esc, or a combination, from registering.
+- *Settings* — Settings → Voice → **Voice anywhere** (keys, tap for hands-free, clean-up, model, run on the processor, match the app, words to spell right, pasting or typing, microphone, sounds, read answers aloud, not during full-screen games, **Try it**) and the tray menu (on/off, history). Turning it on turns on "Keep running in the notification area". Full-screen games and presentations are detected with `SHQueryUserNotificationState` (busy, Direct3D full screen, presentation).
+
+**Fixed along the way.**
+- *The microphone after the built-in browser.* `browser.ts` set a deny-all `setPermissionRequestHandler` on the shared default session for every new tab, replacing the app's own: once the browser had opened a tab, the composer's mic (and `navigator.clipboard`, and Present's full screen) were refused until a restart. `system/permissions.ts` installs one policy at startup instead: Cellar's own pages keep what they had (audio only for `media`); browser tabs and anything that is not an app page get nothing.
+- *CPU-only models and the loaded-model limit.* A model loaded with `gpuLayers: 0` (a clean-up model, Improve prompt) evicted the chat model under the default limit of one. Like embedding models, CPU-only instances now neither evict nor count.
+
+**Verified (2026-10-11).**
+- Unit tests: `voice-anywhere.test.ts` (keys, app style, rules clean-up in English and Turkish, model replies, dictionary, the voice note) and `voice-controller.test.ts` (the state machine with a fake helper and bar: hold, tap for hands-free, the Alt upgrade, shortcut vs stray key, Esc, password fields, full-screen games, computer use, Edit, an Edit question, no Ctrl+C in terminals, Ask with a tool step, an approval and Insert, turning it off, the helper restarting; and the permission policy). The e2e suite still passes, the built-in browser test included.
+- `scripts/voice-smoke.mjs`, dictation only (Base model on the processor, rules clean-up): Ctrl+Win sent to a disposable text box pasted "Let's meet at 3. No wait. 4 o'clock tomorrow." (the "no wait" correction is the AI clean-up's job), the clipboard came back as it was, Start stayed closed, and the text was in the box **1.0–1.4 s after letting go** of the keys, for about 5 s of speech. whisper-server came up during the first recording (2.4 s after the keys went down, while still talking), so even the first dictation finished on a warm model. Edit and Ask have not been run with a real model yet (`node scripts/voice-smoke.mjs Qwen3.5-9B`).
+- *Lessons from the smoke runs.* The first attempts pasted into whatever had the focus — a Firefox window, then a game the user was playing — because the test window did not keep it. The script now presses nothing unless its own window is in front and stops the session if the focus moves before the paste. The game also showed that "another key held with the combination aborts" was too strict: a stray key eight seconds into a dictation threw it away. Now another key cancels only in the first 600 ms (a shortcut such as Ctrl+Win+→); later it is ignored, and the hook keeps tracking the combination so letting go still ends the recording.
+
+- *The bar came out as a tall, narrow column* (the user's first real use, 2026-10-11). It measured itself while squeezed: as a flex item with `overflow: hidden` its automatic minimum width is 0, so it shrank to the window's starting width (120 px), wrapped every line, reported that size, and the window followed — every state stuck at 120 px wide, an answer 387 px tall. `shrink-0` lets the bar keep its own size and the window grow to it. `scripts/voice-pill-shots.mjs` renders each state with `capturePage` (no microphone, keys or models), which is how it was seen and checked.
+- *Which chat model.* Edit and Ask first used only the "default model" setting, which this user had never set (the composer's pick lives in its own window): Ask said "pick a chat model first". They now pick as the composer does (see *Chat model* above).
+**Known gaps.**
+- Apps running as administrator can be neither heard nor typed into (UIPI).
+- A few apps ignore Ctrl+V; "Typing" covers them, slowly for long text.
+- Turkish accuracy depends on the whisper model: Large v3 Turbo is much better than Base but slower on the processor.
+- No wake word (no always-on listening), and no macOS or Linux.
+- Edit in Electron and Chromium editors depends on their UI Automation support; in code editors there is no Ctrl+C fallback, so without it the selection is not seen and the request becomes Ask.
+
+## M14 Local API server — built (2026-11-04, not released yet)
+
+Other apps on this computer can use the models Cellar has. Settings → Connections → **Local API server** (off by default) opens `127.0.0.1:11434` as an Ollama and `127.0.0.1:1234` as an LM Studio, so an app that scans for either (the first one was Craft anything) lists Cellar's models with no setup. Code: `src/main/api/local-server.ts`; the engine's `lease()` loads a model and lends out its llama-server port.
+
+- **Routes.** Ollama: `/`, `/api/version`, `/api/tags`, `/api/ps`, `/api/show` (with `capabilities`: completion, tools, vision, thinking, embedding), `/api/chat` and `/api/generate` (streaming NDJSON, `think`, `tools`, images, `options`, `format`), `/api/embed`, `/api/embeddings`. LM Studio: `/api/v0/models`, `/api/v1/models`, and the `/api/v0` chat, completions and embeddings paths. OpenAI: `/v1/models`, `/v1/chat/completions` and `/v1/completions` (passed straight to llama-server), `/v1/embeddings`. Pull, create, copy, delete and push answer 501.
+- **Which models.** Only the built-in llama.cpp ones. Models from a running Ollama or LM Studio are already visible to those apps, and offering them again would loop. Names are `family:quant` in lower case (`qwen3.6-35b-a3b:q4_k_m`); a request may drop the tag or `:latest`, and with no model named the one loaded model is used.
+- **Loading.** A request loads its model the way chat does (so "models loaded at once", the idle timer, "Load models on demand" and the Image GPU gate all apply). Context length and offload come from the model's saved load settings; `num_ctx` in a request is ignored.
+- **Safety.** Listens on 127.0.0.1 only. A request whose Host is not localhost (DNS rebinding) or whose Origin is a website gets 403; localhost pages and desktop webviews (`app:`, `file:`, `tauri:`, VS Code) are let in, as Ollama does by default. There is no API key: anything running as you on this computer can use it.
+- **Ports.** If real Ollama or LM Studio already holds the port, that port shows as busy in Settings and the other one still works; a port Windows reserves (Hyper-V, WSL) says so.
+- Tests: `tests/unit/api-server.test.ts` (names, request translation, both ports, streaming with thinking and tool calls, pass-through, embeddings, errors, origin and host checks, turning it off) against a fake llama-server. Not yet tried against Craft anything itself.
+
+## M15 Train — steps 1–4 built (2026-11-12, not released yet)
+
+The user asked whether Cellar could fine-tune models, a **Train** mode in the sidebar. Decisions (2026-11-12): it is **optional**: nothing extra is downloaded until the user asks. The Train page opens on a **Set up training** screen that says what will be downloaded and how big it is, the way Image's setup does. Nobody is asking for it yet, so it is built for fun and the first version stays small.
+
+**What fits on this computer (RTX 5060, 8 GB).** LoRA on a 4-bit base (QLoRA): models up to ~4B comfortably at 2k context; 7–8B is tight (~1k context, batch 1 with gradient accumulation); the 35B models not at all (QLoRA alone needs ~24 GB or more). No full fine-tuning. The times and memory below are estimates until step 1 measures them.
+
+**Why LoRA suits Cellar.** llama.cpp applies a LoRA adapter GGUF on top of a quantized base when it loads (`--lora`, `--lora-scaled`; llama-server can also change adapter scales per request through `/lora-adapters`). A trained adapter is tens of MB; the user's Q4 GGUF stays as it is, and adapters can be turned on per chat. Merging into the base and quantizing again is only an optional export.
+
+**Pipeline.**
+1. *Dataset*: JSONL in chat-messages form (see Datasets).
+2. *Base weights*: training needs the Hugging Face safetensors of the same model the GGUF was made from (from the GGUF's `general.base_model.*` metadata or the repo Model Hub downloaded it from). Prefer pre-quantized `-bnb-4bit` repos (about a quarter of the size). An adapter is offered only for GGUFs of the base it was trained on.
+3. *Train*: a Python worker in the managed environment (below).
+4. *Convert*: llama.cpp's `convert_lora_to_gguf.py --base <hf dir>`. The release zips do not contain the Python scripts, so the setup fetches `convert_lora_to_gguf.py` and `gguf-py` from the same llama.cpp tag as the runtime.
+5. *Use*: the adapter shows up in the model's load settings and in the chat model picker ("Qwen 4B + my-style").
+
+**Runtime (the setup button).** A single `uv.exe` under `~/.cellar/runtimes/train`. It installs a standalone Python and a venv with torch built for CUDA 12.8 or newer (Blackwell sm_120 needs cu128 wheels), the trainer (Unsloth, or transformers + PEFT + TRL + bitsandbytes) and `gguf`. That is about 4–6 GB, and the exact size is shown before anything is downloaded. Live progress like Image's setup; **Remove training (frees N GB)** in Settings. Check the NVIDIA driver version first; without an NVIDIA GPU the page explains that training is not offered (on the CPU it is too slow to be useful). Step 1 decides Unsloth vs plain PEFT: Unsloth uses less memory and is faster, which matters at 8 GB, but its Windows install has been fragile (Triton). PEFT and bitsandbytes both have Windows wheels.
+
+**Worker.** `train.py` is written by Cellar and run with the venv's Python. It prints JSON lines on stdout (step, train and validation loss, learning rate, tokens/s, ETA, graphics memory); Stop saves a checkpoint, and a run can resume from it. Training takes the whole GPU, so it holds the GPU gate as Image does (`system/gpu-gate.ts`): chat models are unloaded and reloaded afterwards, and chats wait or run on the CPU.
+
+**Datasets.**
+- *Import* JSONL or CSV (`messages`, or prompt/response columns), with a preview, a token-length histogram and examples that are too long flagged, and a validation slice split off.
+- *From your chats*: pick conversations or single replies (edited replies are the best examples). They are written with the base model's own chat template, and only the assistant turns are trained on.
+- *Generate* (later): a big model writes examples from documents or instructions for a small one to learn (distillation), e.g. the 35B writes and a ~4B learns.
+
+**Surface.** Sidebar **Train**:
+- *Setup* (until the runtime is installed).
+- *New run*: base model, dataset, a preset (Quick / Balanced / Careful → rank, epochs, learning rate); under Advanced: rank, alpha, learning rate, epochs, max length, target modules.
+- *Run page*: the loss chart (training and validation), ETA, memory, Stop.
+- *Adapters*: name, base, dataset, size, date; **Try in chat**, **Compare in Playground**, **Benchmark**, **Export merged GGUF**, Delete.
+
+**Measuring.** Playground runs the base and base + adapter side by side; Benchmark scores both and shows the difference, so an adapter that taught a style but made the model worse at everything else is caught.
+
+**Spike results (2026-11-12, by hand, in a scratch folder).** Qwen3-4B-Instruct-2507: trained on `unsloth/Qwen3-4B-Instruct-2507-unsloth-bnb-4bit` (3.5 GB) and served from `unsloth/Qwen3-4B-Instruct-2507-GGUF` Q4_K_M (2.5 GB) by the user's own llama.cpp `b12187-cuda-13` with `--lora`. The task was "Atlas cards": any question about a country is answered with a fixed card (capital, continent, currency). 101 countries × 5 phrasings = 505 examples; 20 countries were held out for the test.
+- *Install*: `uv venv --python 3.12`, torch `2.11.0+cu128` from the PyTorch index (1.5 min), then `unsloth 2026.11.4` with torch pinned by a constraints file (`--index-strategy unsafe-best-match`, or uv swaps in the CPU wheel from PyPI): 27 s. Brings transformers 5.17, TRL 1.15, PEFT 0.21, bitsandbytes 0.50, triton-windows 3.9. **The venv is 5.0 GB.** `import unsloth` works natively on Windows (no WSL); one harmless warning about Triton block pointers. uv's own cache grew too, so Cellar should point `UV_CACHE_DIR` inside `runtimes/train` so that Remove frees everything. Unsloth is the trainer; no PEFT fallback was needed.
+- *Training* (r 16, alpha 16, all seven projections, batch 4 × accumulation 2, 2 epochs, lr 2e-4, adamw_8bit, assistant turns only): the 4-bit model loads in 4 s using 3.3 GB; **peak 4.07 GB, about 1.2 steps/s, ~2 minutes for ~600 examples.** An 8B or a much longer context fits easily. Training worked at the same time as the user's other programs.
+- *Conversion*: `convert_lora_to_gguf.py` cannot read a bitsandbytes base (`NotImplementedError: Quant method … 'bitsandbytes'`). It only needs the base's config, so `--base-model-id Qwen/Qwen3-4B-Instruct-2507` (config fetched from Hugging Face) works: 19 s, **a 66 MB f16 adapter** (132 MB as safetensors). Cellar needs the original repo id for each base, or a local copy of its `config.json`.
+- *Results on the 20 held-out countries (40 prompts, temperature 0)*:
+
+  | | Atlas cards | Capitals right | Card on unrelated prompts | Generation |
+  |---|---|---|---|---|
+  | Base Q4_K_M | 0/40 | 18/20 | 0/8 | 113–120 tok/s |
+  | + adapter, first try | 34/40 | 14/20 | 1/5, "Write a haiku about rain" got a card for "Rain" | 86 tok/s |
+  | + adapter, final | **40/40** | **20/20** | 1/8 ("longest river in Africa" → a card for "Africa") | 88 tok/s |
+
+- **Lesson 1: build each example exactly as llama.cpp prompts the model.** Qwen3's template (Unsloth's tokenizer *and* the one inside the GGUF) renders a finished assistant turn with an empty `<think>\n\n</think>\n\n`, but the generation prompt has none. Trained that way, the adapter began every answer with two special tokens that the instruct model never learned, and at Q4 they came out as their neighbours `</tool_call>` / `<tool_call>`. The fix: `apply_chat_template(messages[:-1], add_generation_prompt=True) + answer + "<|im_end|>\n"`, with the template read from the GGUF (`tokenizer.chat_template`).
+- **Lesson 2: mix in replay.** Trained only on the new skill, the adapter used it everywhere. 90 general prompts answered by the base GGUF itself (74 s through llama-server, temperature 0.7) fixed it. Cellar should do this by default ("Keep the model's other skills": the base answers a built-in prompt set before training), and add near-miss examples for the topic (questions about continents and rivers here).
+- **An unmerged adapter costs ~25% generation speed** (120 → 88 tok/s for an f16 LoRA on a Q4 4B). Fine for trying an adapter out; "Export merged GGUF" is the fast way to use it for good.
+- Scripts (outside the repo): `make_data.py`, `make_replay.py`, `train.py` (JSON lines on stdout prefixed `@@`: loaded, template, log with loss and peak memory, done, saved), `evaluate.py` (llama-server ± `--lora`, held-out prompts and unrelated prompts).
+
+**Order.**
+1. ~~Spike by hand~~ done 2026-11-12 (above): Unsloth on Windows, 4 GB peak for a 4B, adapters work in Cellar's llama.cpp.
+2. ~~Adapters in load settings~~ built 2026-11-12 (below). Still open: naming the adapter in the model picker, and finding adapters in Model Hub search.
+3. ~~Setup / runtime / Remove~~ built 2026-11-12 (below).
+4. ~~Worker and run page~~ built 2026-11-12 (below).
+5. Datasets from chats.
+6. Playground and Benchmark comparison.
+
+**Risks.**
+- Windows installs of bitsandbytes or Triton.
+- A GGUF whose base repo cannot be found, or one made from a fine-tune rather than the base.
+- The chat template must match exactly.
+- Thinking models trained only on answers without reasoning can lose their thinking mode, so train with thinking off or keep reasoning in the examples.
+- Disk: the HF base, the venv and checkpoints come on top of the GGUFs.
+
+### Step 2: adapters in load settings (built 2026-11-12, not released yet)
+- **Recognising adapters.** A GGUF with `general.type = adapter` gets `GgufSummary.adapter` (type, `adapter.lora.alpha`, and rank and hidden size read from its `lora_a` tensors, since adapters carry no hyperparameters); its layers are the ones its tensors name. `GGUF_SUMMARY_VERSION` 3 makes the index read every header once more. Adapters stay in `local_models` but are left out of the llama.cpp model list and its count (`models/adapters.ts` `isAdapterFile`).
+- **Which models an adapter fits** (`adapterFits`): same architecture, no more layers than the model, the same hidden size. That is what llama.cpp itself checks, so a fine-tune of the same base also qualifies. `models:detail` returns `adapters` for the model.
+- **Loading.** `LoadConfig.loras` (`{ path, scale }[]`, default `[]`, so saved presets keep working) becomes one `--lora <path>` per adapter, with a path containing a comma quoted, because the value is a CSV row. `--lora-scaled` is not used: it splits each entry on `:` and fails on `C:\…`. Strengths other than 1 are sent to `POST /lora-adapters` once the server is up; requests that name no adapters use them. A missing adapter file is refused before llama-server starts. Embedding models get no adapters.
+- **Load settings → Adapters** (`LoadSettingsDialog.tsx`): each fitting adapter with a switch, "Trained on … · rank … · size", and a Strength slider from 0 to 2 when on. An adapter in the preset that is gone or does not fit shows with **Remove**. There is a note that an adapter applied on the fly costs speed.
+- **Verified**: unit tests (adapter summary from tensors, fit checks, `--lora` args with a comma path, none for embedding models; 621 unit tests pass, the 6 failures in `memory-real-provider.test.ts` need `nomic-embed-text` in Ollama, which has no models installed). `node scripts/adapter-smoke.mjs` on the spike's Qwen3-4B Q4_K_M + `atlas-lora3-f16.gguf`, with the user's `b12187-cuda-13`, all passed: only the model is listed, the adapter is offered, "What currency does Oman use?" got a plain answer without it, the Atlas card at 1.00 and a plain answer again at 0.00, and a missing adapter was refused. The dialog was checked from a screenshot.
+
+### Steps 3–4: the Train page (built 2026-11-12, not released yet)
+- **Sidebar Train** (`pages/TrainPage.tsx`, `/train` and `/train/$runId`, flask icon). Until training is set up the page shows **Set up training**: what it downloads (about 5 GB; a 4B model adds ~3.5 GB of training weights), the GPU found, and that nothing is downloaded before the button is pressed. Without an NVIDIA GPU it says why training is not offered.
+- **Runtime** (`src/main/train/runtime.ts`): everything goes under `~/.cellar/runtimes/train`. It downloads uv's latest Windows zip from GitHub, then runs `uv venv --python 3.12`, torch from the cu128 index, and `unsloth` with torch pinned (`-c constraints.txt --extra-index-url … --index-strategy unsafe-best-match`). It fetches llama.cpp's converter (`convert_lora_to_gguf.py`, `convert_hf_to_gguf.py`, `conversion/`, `gguf-py/`) for the active runtime's tag with Windows' own `tar.exe`, checks that `torch.cuda.is_available()`, and finishes with `uv cache prune`. `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR` and `HF_HOME` all point inside the folder, so **Remove training** (refused while a run is going) frees everything. Disk size counts each file once by inode: uv hard-links the venv's files to its cache, and counted naively 5 GB read as 9.8.
+- **Runs** (`src/main/train/runner.ts`, one at a time, stored as `~/.cellar/train/runs/<id>/run.json` with the data, config, log and adapter):
+  1. Check the dataset: JSONL with `messages` (system/user/assistant, ending with an answer) or prompt/response, instruction/input/output columns; at least 20 examples.
+  2. Find the original model: `GgufSummary.baseModelRepo` from `general.base_model.0.repo_url`, else `publisher/repo` without `-GGUF`, or the Advanced field. Then the smallest trainable copy: `unsloth/<name>-unsloth-bnb-4bit`, `unsloth/<name>-bnb-4bit`, else the original.
+  3. If **Keep the model's other skills** is on (the default), write the replay set: the GGUF answers 91 general prompts through Cellar's own llama.cpp (no adapters, 4K context, thinking off, cut-off answers dropped), then unloads.
+  4. Hold the GPU gate and unload GPU chat models.
+  5. Run `train.py` (bundled with `?raw`, JSON lines prefixed `@@`). It renders each example as the generation prompt plus the answer plus the end-of-turn marker, all three found by rendering placeholders through the GGUF's own template. For Qwen3 that gives `<|im_start|>assistant
+`, `<|im_start|>user
+` and `<|im_end|>
+`, the spike's markers.
+  6. Convert with `--base-model-id` into `<models>/Cellar/adapters/<name>-<id>.gguf`, then rescan, so the model's Adapters section offers it.
+  Presets: Quick (1 epoch, r 8), Balanced (2, r 16), Careful (3, r 16, lr 1e-4). Stop kills the process tree (`taskkill /T /F`). A run left going when Cellar closes reads as failed. Out-of-memory and gated-repo failures get their own messages.
+- **Run page**: progress with steps and time left (counted from the first training step), a training and held-out loss chart, peak graphics memory, training time and the log. When it is done, **Open load settings** and **Show in folder**.
+- **Verified 2026-11-12**: `node scripts/train-smoke.mjs` with the spike's Qwen3-4B Q4_K_M and the 505 Atlas examples, in a throwaway profile, all passed in **8.7 minutes**. Steps: setup through the button (2.4 min: uv, Python 3.12.11, torch 2.11.0+cu128 1.6 min, Unsloth 2026.11.4, converter b12187), 89 replay answers (1.4 min), the 3.5 GB 4-bit weights (~2 min), 142 steps in 116 s at a 4.07 GB peak (held-out loss 0.22), a 66 MB adapter. Then the adapter was offered in the model's settings, and "What currency does Oman use?" gave the plain answer without it and the Atlas card with it. Remove training deleted the folder and left the junctioned llama.cpp builds alone. Unit tests: `tests/unit/train.test.ts` (dataset lines, presets, replay set, `hfRepoFromUrl`).
+- **Not yet**: datasets from your own chats (step 5), Playground and Benchmark comparisons (step 6), "Export merged GGUF", resuming a stopped run, and reloading the chat models that training unloaded.
+
+## Saved conversation context (KV cache on disk) — built 2026-11-21, not yet run against a real model
+
+llama.cpp keeps a conversation's context (KV cache) only while its server runs, and a helper request (title, follow-ups, summary) takes the single slot from it, so a long conversation is read again after a model unload, a restart or one of those requests. Cellar can now write that context to disk and load it back.
+
+- **Off by default** (Settings → Models → *Saved conversation context*): `kvCacheSave`, `kvCacheDays` (7, 0 = forever), `kvCacheMaxGB` (5, 0 = no limit). Never for incognito chats (`ChatRequest.cacheKey` is left out).
+- **When it saves** (`providers/llamacpp/engine.ts`): lazily, not after every reply. The engine tracks who owns slot 0 (`inst.slot`); the owner's context is written (`POST /slots/0?action=save`) when a request for another conversation or without a key arrives, before the model unloads (idle, evicted, Image job, user) and when the app quits. Conversations under 4096 tokens are skipped. llama-server is always started with `--slot-save-path ~/.cellar/kv-cache`, which only switches the endpoints on.
+- **When it restores**: before a keyed request when the slot does not hold that conversation, if a file exists for the same conversation, model and fingerprint (model file, context size, cache types, flash attention, rope, mmproj, adapters, draft/MTP, llama.cpp build). A file the server refuses is deleted; the request goes on without it.
+- **Files** (`kv-store.ts`): `<conversation>__<model>__<fingerprint>.bin` plus a `.json` with tokens, saved/last-used times, pin and last restore time. Cleanup (at startup, hourly, after each save, and when a limit changes): older than N days unused, then least recently used over the size limit; pinned files are exempt; unfinished leftovers go. Deleting a conversation deletes its files.
+- **Controls**: the settings card lists every file (title, tokens, size, last used, last restore time) with pin and delete, and *Delete all*. `/kv` shows this conversation's state, `/kv save` writes it now and pins it, `/kv clear` deletes it. IPC: `kv:list|remove|removeAll|pin|save|cleanup`.
+- **Tests**: `tests/unit/kv-store.test.ts` (files, pins, age, size, leftovers) and `tests/unit/kv-engine.test.ts` (the engine against a fake llama-server: save order, restore, two conversations, unload, quit, short conversations, refused restore, changed settings, `/kv save`).
+- **Not verified**: that llama-server's save/restore works on the user's Qwen3.6-35B (hybrid/recurrent models have been the awkward case) on the b12187 build, the response field names (`n_saved`, `n_written`, `n_restored`), and how big the files are and how fast a restore is against reading the prompt again. Next step is a by-hand spike with `--slot-save-path`, then turn the setting on by default if it holds.
+
+## Ternary Bonsai 2.5 27B (PrismML ternary files) — built 2026-11-28, checked on llama-server, not yet in the app
+
+- `PTQ1_0` and `PQ2_0` files load only on the PrismML llama.cpp fork. The engine now picks an installed runtime
+  whose folder name contains `prism` for them (`runtimeForModel`), whatever runtime is active.
+- Installed `prism-b12232-cuda13` (the older `prism-b10685-cuda13` also read the file, checked on CPU only).
+- Qwen 3.8 templates take xhigh / medium / low and fail on "high": High now sends xhigh, lower levels medium.
+- RTX 5060 8 GB, 16K context, MTP: with `--fit` 50 of 66 layers fit and it wrote ~12 tok/s; with GPU layers "all"
+  and micro-batch 256 (saved as this model's preset) ~100–120 tok/s writing, ~950 tok/s on a 7.8K prompt
+  (150–400 in earlier runs), about 100 MiB of VRAM free. Tool call, code and image input answered correctly.
+- Load screen estimate (2026-11-28): the unknown type was counted at 1 byte per weight (25.34 GB for a 5.79 GB file).
+  Unknown tensor types are now sized from the offsets in the file. Linear-attention state is counted too (449 MiB
+  on Bonsai at 16K with MTP), shown as part of "KV cache". The MTP draft context itself is still not counted.
+
+## Code: start without a folder — built 2026-11-28, not yet checked in the app
+
+- A new Code session no longer needs a repository. With none picked, sending the first message creates a new, empty
+  folder `~/.cellar/code/sessions/<date>-<conversation id, 8 chars>` and the session works there. A hint under the
+  composer says so. When a folder is already picked (it is remembered), *New folder for this session* in the folder
+  menu clears it. A picked folder that is still loading or gone still blocks sending.
+- The folder is made only when the session starts. Cowork and Code share `createDatedFolder`
+  (`system/dated-folder.ts`), which never reuses an existing folder. The date is UTC, as it already was in Cowork.
+- **No `git init`**: the folder is handled like any folder outside git (Changes from snapshots, with undo; no
+  worktree, commit, merge or push). Files made by commands (a scaffolder, say) are therefore not listed in Changes.
+  Git is not asked about the new folder, so a repository further up cannot take its place.
+- `CodeStartOptions.folder` and `TaskState.folder` are null for such a session; it is not added to recent
+  repositories, and the prompt tells the model the folder started empty. Deleting the session keeps the folder.
+- Unchanged: `use_module` `cellar-code` `run` still requires a folder.
+- **Tests**: `tests/unit/code-session.test.ts` (new folder, follow-up, nothing created on a refused send, parent git
+  repository, existing folder not reused).
+
+## Thinking off for templates with both switches — built 2026-11-28, not yet checked in the app
+
+- **Cause**: a chat template naming `reasoning_effort` was filed as effort-only before `enable_thinking` was looked
+  at, so Bonsai 2.5 and Spark X2.6 had no Off. Both are now `effort-off` (GGUF summary version 7).
+- The picker offers one button per setting the template tells apart (`@shared/reasoning`): Bonsai (xhigh / medium /
+  low) shows **Off / Medium / High**, High sending `xhigh`; Low is gone because it was already sent as medium.
+  Spark X2.6 (high / low only, it failed on medium, the old default) shows **Off / Low / High**. Effort-only
+  templates (gpt-oss) keep Low / Medium / High, on/off ones Off / On. A saved level shows as what is really sent.
+- Off sends `enable_thinking: false`; other levels send `enable_thinking: true` and `reasoning_effort`. Title
+  writing, voice clean-up and other internal "off" requests now really stop these models from thinking.
+- Not changed: the local server's OpenAI routes pass a client's `reasoning_effort` through as sent.
+- **Checked**: unit tests (`tests/unit/thinking.test.ts`); the local Bonsai and Spark templates rendered per level
+  with Python Jinja2. No model server was run. Needs an app restart (the main process re-reads cached summaries).
+
+## PolyStrata as a connection — benchmarked and connected 2026-11-28, not yet used from the app
+
+- Add it in Settings as an OpenAI-compatible server at `http://127.0.0.1:8080`; start it with its own
+  `run-qwen36-ud-q4_k_m.bat` after unloading Cellar's models. Cellar knows it by `service: "strata"` on `/health`
+  and offers Off / Low / Medium / High; context length and picture support come from `/v1/models`.
+- RTX 5060 8 GB, same Qwen3.6-35B UD-Q4_K_M file, 3 runs, thinking off. llama.cpp b12052 (the saved preset, q8_0 KV)
+  against PolyStrata 0.2.20-poly.6 (defaults, fp16 KV). Long-prompt reading / writing after it / follow-up wait:
+  32K: 973 / 47.9 / 0.38 s against 2,379 / 78.2 / 0.96 s. 64K: 588 / 42.2 / 0.44 s against 2,304 / 62.5 / 1.1 s.
+- llama.cpp was not retuned for 64K. b12318 crashed with "CUDA out of memory" while saving a prompt to the RAM cache.
+- Context size (2026-11-28, first agent run through it): Cellar sized the task to its 16K default, not the 64K the
+  server runs with, and compacted in a loop while re-reading a 31 KB file. A Strata connection now reports its size
+  as the loaded one. Other OpenAI-compatible servers are unchanged and still get the default.
