@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LOAD_CONFIG, type GgufSummary } from '../../src/shared/types/models';
+import { adapterFits } from '../../src/main/models/adapters';
 import { detectReasoningStyle, isEmbeddingModel, summarizeGguf, tensorBytes } from '../../src/main/models/gguf';
 import { estimateMemory, kvBytesPerLayer } from '../../src/main/models/memory-estimate';
-import { groupQuantFiles, preferredMmproj, quantBits, quantLabelForPath } from '../../src/main/hub/quants';
+import { groupQuantFiles, preferredMmproj, preferredMtpDrafter, quantBits, quantLabelForPath } from '../../src/main/hub/quants';
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -65,11 +66,42 @@ describe('summarizeGguf', () => {
     expect(summary.expertCount).toBe(128);
     expect(summary.supportsTools).toBe(true);
     expect(summary.reasoningStyle).toBe('toggle');
+    expect(summary.preservesThinking).toBe(false);
+    const qwen35 = summarizeGguf([{ metadata: { 'general.architecture': 'qwen35moe', 'tokenizer.chat_template': '{% if preserve_thinking is true %}<think>{% endif %}' }, tensorInfos: [] }]);
+    expect(qwen35.preservesThinking).toBe(true);
     expect(summary.tensorBytes.nonLayer).toBe(2 * 2048 * 1000 * 2);
     expect(summary.tensorBytes.outputLayer).toBe(2048 * 1000 * 2);
     expect(summary.tensorBytes.expertsPerLayer[0]).toBe(2048 * 768 * 128 * 2);
     expect(summary.tensorBytes.perLayer[0]).toBe(2048 * 2048 * 2 + 2048 * 768 * 128 * 2);
     expect(summary.tensorBytes.perLayer[1]).toBe(2048 * 2048 * 2);
+  });
+
+  it('recognises a LoRA adapter and reads its shape from the tensors', () => {
+    // As written by llama.cpp's convert_lora_to_gguf.py for a Qwen3-4B adapter (rank 16, two of 36 layers shown).
+    const lora = (layers: number, embd: bigint) =>
+      summarizeGguf([
+        {
+          metadata: { 'general.architecture': 'qwen3', 'general.type': 'adapter', 'adapter.type': 'lora', 'general.name': 'Qwen/Qwen3-4B-Instruct-2507', 'adapter.lora.alpha': 16 },
+          tensorInfos: Array.from({ length: layers }, (_, i) => [
+            { name: `blk.${i}.ffn_down.weight.lora_a`, shape: [9728n, 16n], dtype: 1 },
+            { name: `blk.${i}.ffn_down.weight.lora_b`, shape: [16n, embd], dtype: 1 },
+            { name: `blk.${i}.attn_q.weight.lora_a`, shape: [embd, 16n], dtype: 1 },
+          ]).flat(),
+        },
+      ]);
+    const adapter = lora(36, 2560n);
+    expect(adapter.adapter).toEqual({ type: 'lora', alpha: 16, rank: 16, embeddingLength: 2560 });
+    expect(adapter.blockCount).toBe(36);
+    expect(adapter.embeddingLength).toBe(2560);
+    expect(adapter.name).toBe('Qwen/Qwen3-4B-Instruct-2507');
+
+    const model = llama8b({ architecture: 'qwen3', blockCount: 36, embeddingLength: 2560 });
+    expect(model.adapter).toBeUndefined();
+    expect(adapterFits(adapter, model)).toBe(true);
+    expect(adapterFits(adapter, { ...model, architecture: 'llama' })).toBe(false);
+    expect(adapterFits(lora(36, 4096n), model)).toBe(false); // an 8B's adapter on a 4B
+    expect(adapterFits(lora(40, 2560n), model)).toBe(false); // more layers than the model has
+    expect(adapterFits(adapter, adapter)).toBe(false); // an adapter is never a base
   });
 
   it('detects reasoning styles and embedding models', () => {
@@ -146,6 +178,8 @@ describe('quant grouping', () => {
     expect(grouped.mmproj.map((m) => m.path)).toEqual(['mmproj-F16.gguf', 'mmproj-BF16.gguf']);
     expect(grouped.other.some((f) => f.path.startsWith('MTP/'))).toBe(true);
     expect(preferredMmproj(grouped.mmproj)?.path).toBe('mmproj-F16.gguf');
+    expect(preferredMtpDrafter(grouped.other)?.path).toBe('MTP/mtp-gemma-4-E2B-it-BF16.gguf');
+    expect(preferredMtpDrafter([{ path: 'README.md', size: 10 }])).toBeUndefined();
   });
 
   it('orders quants by bits', () => {
@@ -154,5 +188,32 @@ describe('quant grouping', () => {
     expect(quantBits('Q4_K_M')).toBeLessThan(quantBits('UD-Q4_K_XL'));
     expect(quantBits('Q8_0')).toBeLessThan(quantBits('F16'));
     expect(quantLabelForPath('Q4_K_M/model-00001-of-00003.gguf')).toBe('Q4_K_M');
+  });
+});
+
+describe('tensor types the table does not know', () => {
+  it('measures them in the file, the last one from the others of its type', () => {
+    // Three tensors of 1280 weights at 1.75 bits (280 bytes, padded to 288), then a known F32 one, then a last unknown one.
+    const t = (name: string, offset: number, dtype = 143) => ({ name, shape: [1280n], dtype, offset: BigInt(offset) });
+    const summary = summarizeGguf([
+      { metadata: { 'general.architecture': 'qwen35' }, tensorInfos: [t('blk.0.a.weight', 0), t('blk.0.b.weight', 288), t('blk.1.a.weight', 576), t('output_norm.weight', 864, 0), t('blk.1.b.weight', 5984)] },
+    ]);
+    expect(summary.tensorBytes.perLayer).toEqual([576, 576]);
+    expect(summary.tensorBytes.total).toBe(4 * 288 + 5120);
+  });
+});
+
+describe('linear-attention state', () => {
+  // Ternary Bonsai 2.5 27B, against llama.cpp's own buffers at 16K: KV 544 MiB, RS 449 MiB drafting 2, 150 MiB not.
+  const bonsai = {
+    architecture: 'qwen35', blockCount: 65, mtpLayers: 1, headCountKv: 4, keyLength: 256, valueLength: 256, fullAttentionInterval: 4,
+    recurrent: { stateSize: 128, innerSize: 6144, convKernel: 4, groupCount: 16 },
+    tensorBytes: { total: 0, nonLayer: 0, outputLayer: 0, perLayer: [], expertsPerLayer: [] },
+  } as unknown as Parameters<typeof kvBytesPerLayer>[0];
+  const mib = (draftTokens: number) => kvBytesPerLayer(bonsai, 16384, 'q8_0', 'q8_0', draftTokens).reduce((a, b) => a + b, 0) / 1048576;
+
+  it('adds it to the KV cache, with a copy per drafted token', () => {
+    expect(mib(0)).toBeCloseTo(544 + 149.62, 1);
+    expect(mib(2)).toBeCloseTo(544 + 448.88, 1);
   });
 });

@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import type { LoadConfig, LoadedModelInfo, MemoryEstimate, ModelDetail, ModelEntry, ModelPreset, ModelRef } from '@shared/types/models';
+import { adaptersFor } from '../models/adapters';
 import { localModels } from '../models/local-index';
 import { estimateMemory } from '../models/memory-estimate';
 import { getPreset, resetPreset, savePreset } from '../models/presets';
@@ -33,6 +34,7 @@ export async function modelDetail(ref: ModelRef): Promise<ModelDetail> {
     preset: getPreset(ref, entry.contextLength),
     loaded,
     shards: local?.shards,
+    adapters: local ? adaptersFor(local, localModels.list()) : undefined,
   };
 }
 
@@ -42,10 +44,12 @@ export async function estimateLoad(ref: ModelRef, config: LoadConfig): Promise<M
   if (!local?.gguf) return null;
   const hw = await detectHardware();
   const mmprojBytes = local.mmprojPath ? await stat(local.mmprojPath).then((s) => s.size).catch(() => 0) : 0;
+  const drafter = local.mtpPath && config.mtp && !config.draftModelPath ? local.mtpPath : undefined;
+  const drafterBytes = drafter ? await stat(drafter).then((s) => s.size).catch(() => 0) : 0;
   const contextLength =
     typeof config.contextLength === 'number' ? config.contextLength : Math.min(local.gguf.contextLength ?? 4096, settings.get().defaultContextLength);
   return estimateMemory(
-    { summary: local.gguf, fileBytes: local.sizeBytes, mmprojBytes, config, contextLength },
+    { summary: local.gguf, fileBytes: local.sizeBytes, mmprojBytes, drafterBytes, config, contextLength },
     { vramBytes: vramBudgetBytes(hw), ramBytes: hw.ramTotalBytes * 0.8 },
   );
 }

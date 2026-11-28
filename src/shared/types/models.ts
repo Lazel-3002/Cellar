@@ -12,13 +12,16 @@ export interface ModelCapabilities {
   tools: boolean;
   reasoning: boolean;
   embedding: boolean;
+  /** The chat template takes `preserve_thinking`: earlier replies' thinking is sent again, so the server keeps its cache between messages. */
+  preserveThinking?: boolean;
 }
 
 /**
  * How a model's thinking can be controlled.
  * - toggle: chat template accepts enable_thinking
  * - effort: chat template accepts reasoning_effort (low/medium/high)
- * - effort-off: like effort, and thinking can also be switched off completely (Strata)
+ * - effort-off: like effort, and thinking can also be switched off completely (Strata; templates with both
+ *   reasoning_effort and enable_thinking, such as Bonsai 2.5 and Spark 2.6)
  * - always: model always thinks (e.g. <think> baked into the template)
  * - none: no reasoning support detected
  */
@@ -42,11 +45,15 @@ export interface ModelEntry {
   contextLength?: number;
   capabilities: ModelCapabilities;
   reasoningStyle: ReasoningStyle;
+  /** The only `reasoning_effort` values the chat template takes, when it refuses others (see @shared/reasoning). */
+  effortValues?: string[];
   loaded: boolean;
   loading?: boolean;
   loadedContextLength?: number;
   path?: string;
   mmprojPath?: string;
+  /** A separate multi-token prediction drafter shipped beside the model. */
+  mtpPath?: string;
   source?: ModelSource;
 }
 
@@ -79,11 +86,32 @@ export interface LoadConfig {
   draftModelPath: string | null;
   /** Use the model's own multi-token prediction layers for speculative decoding when it has them: the same replies, faster. */
   mtp: boolean;
+  /** Most tokens the drafter guesses per step (MTP or a draft model); null lets Cellar pick. */
+  draftMax: number | null;
   reasoningBudget: number | null;
   chatTemplateFile: string | null;
+  /** LoRA adapter GGUFs applied on top of the model (llama.cpp `--lora`), in order. */
+  loras: LoraSetting[];
   extraArgs: string;
   /** Ollama keep_alive in minutes. */
   keepAliveMinutes: number;
+}
+
+export interface LoraSetting {
+  path: string;
+  /** How strongly the adapter applies: 1 as trained, 0 off, up to 2. */
+  scale: number;
+}
+
+/** A LoRA adapter GGUF in the library (`general.type = adapter`), as offered for one model. */
+export interface AdapterInfo {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  /** `general.name`: usually the model it was trained on. */
+  trainedOn?: string;
+  rank?: number;
+  alpha?: number;
 }
 
 export const DEFAULT_LOAD_CONFIG: LoadConfig = {
@@ -107,8 +135,10 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   mmprojOffload: true,
   draftModelPath: null,
   mtp: true,
+  draftMax: null,
   reasoningBudget: null,
   chatTemplateFile: null,
+  loras: [],
   extraArgs: '',
   keepAliveMinutes: 30,
 };
@@ -179,6 +209,8 @@ export interface GgufSummary {
   expertUsedCount?: number;
   slidingWindow?: number;
   fullAttentionInterval?: number;
+  /** The sizes behind the state of linear-attention layers, in hybrid models. */
+  recurrent?: { stateSize: number; innerSize: number; convKernel: number; groupCount: number };
   /** Multi-token prediction layers (nextn_predict_layers) the model carries for drafting its own next tokens. */
   mtpLayers?: number;
   vocabSize?: number;
@@ -187,6 +219,22 @@ export interface GgufSummary {
   hasChatTemplate: boolean;
   supportsTools: boolean;
   reasoningStyle: ReasoningStyle;
+  /** The only `reasoning_effort` values the chat template takes, when it refuses others. */
+  effortValues?: string[];
+  /** The chat template has a `preserve_thinking` switch (Qwen 3.5 and 3.6). */
+  preservesThinking?: boolean;
+  /** A decision model (picks options for computer use, does not chat): the GGUF's `{arch}.decision.type`. */
+  decisionType?: string;
+  /** `general.base_model.0.repo_url` as an `org/name` Hugging Face id: the original model a quant was made from. */
+  baseModelRepo?: string;
+  /** Set when the file is a LoRA adapter rather than a model; the shape it needs comes from its tensors. */
+  adapter?: {
+    type: string;
+    alpha?: number;
+    rank?: number;
+    /** Hidden size the adapter was trained for (input width of its attention/feed-forward `lora_a`). */
+    embeddingLength?: number;
+  };
   /** Byte totals derived from tensor infos. */
   tensorBytes: {
     total: number;
@@ -244,4 +292,6 @@ export interface ModelDetail {
   preset: ModelPreset;
   loaded?: LoadedModelInfo;
   shards?: string[];
+  /** LoRA adapters in the library that fit this model (same architecture and shape). */
+  adapters?: AdapterInfo[];
 }

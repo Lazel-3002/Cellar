@@ -1,7 +1,8 @@
 import { useState, type ComponentType, type SVGProps } from 'react';
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { BookOpen, BriefcaseBusiness, Gauge, Image as ImageIcon, ChevronDown, Clock, Columns2, Ellipsis, FolderClosed, ListFilter, LoaderCircle, Palette, Pencil, Plus, Puzzle, Shapes, Sigma, Star, Trash } from 'lucide-react';
+import { BookOpen, BriefcaseBusiness, FlaskConical, Gauge, Image as ImageIcon, ChevronDown, Clock, Columns2, Ellipsis, FolderClosed, ListFilter, LoaderCircle, Palette, Pencil, Plus, Puzzle, Shapes, Sigma, Star, Trash } from 'lucide-react';
 import type { ConversationSummary } from '@shared/types/chat';
+import { ExportMenu } from '@/components/chat/ExportMenu';
 import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuSub, MenuTrigger } from '@/components/ui/menu';
 import { Tip } from '@/components/ui/misc';
 import { invoke } from '@/lib/ipc';
@@ -120,6 +121,7 @@ function RecentRow({ chat, active }: { chat: ConversationSummary; active: boolea
               </MenuCheckItem>
             ))}
           </MenuSub>
+          <ExportMenu conversationId={chat.id} />
           <MenuSeparator />
           <MenuItem
             icon={<Trash />}
@@ -210,6 +212,7 @@ export function Sidebar() {
         <NavItem icon={ImageIcon} label="Image" to="/image" active={pathname.startsWith('/image')} />
         <NavItem icon={Columns2} label="Playground" to="/playground" active={pathname.startsWith('/playground')} />
         <NavItem icon={Gauge} label="Benchmark" to="/benchmark" active={pathname.startsWith('/benchmark')} />
+        <NavItem icon={FlaskConical} label="Train" to="/train" active={pathname.startsWith('/train')} />
       </div>
       <div className="flex h-[44px] items-center gap-1 border-t border-divider px-2">
         <Menu>

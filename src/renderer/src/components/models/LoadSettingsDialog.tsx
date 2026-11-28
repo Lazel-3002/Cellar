@@ -60,6 +60,60 @@ function ContextControl({ cfg, set, max }: { cfg: LoadConfig; set: (patch: Parti
   );
 }
 
+const adapterLabel = (fileName: string) => fileName.replace(/\.gguf$/i, '');
+
+/** LoRA adapter GGUFs in the library that fit this model, each with an on/off switch and a strength. */
+function AdapterSettings({ detail, cfg, set }: { detail: ModelDetail; cfg: LoadConfig; set: (patch: Partial<LoadConfig>) => void }) {
+  const available = detail.adapters ?? [];
+  const selected = cfg.loras ?? [];
+  const byPath = new Map(selected.map((l) => [l.path.toLowerCase(), l]));
+  const orphans = selected.filter((l) => !available.some((a) => a.path.toLowerCase() === l.path.toLowerCase()));
+  const toggle = (path: string, on: boolean) =>
+    set({ loras: on ? [...selected, { path, scale: 1 }] : selected.filter((l) => l.path.toLowerCase() !== path.toLowerCase()) });
+  const setScale = (path: string, scale: number) =>
+    set({ loras: selected.map((l) => (l.path.toLowerCase() === path.toLowerCase() ? { ...l, scale: Math.round(scale * 100) / 100 } : l)) });
+
+  return (
+    <Group title="Adapters">
+      {available.length === 0 && orphans.length === 0 && (
+        <p className="py-3 text-[12.5px] leading-relaxed text-muted-foreground">
+          No LoRA adapters for this model yet. An adapter GGUF trained on this model shows up here once it is in your models folder.
+        </p>
+      )}
+      {available.map((a) => {
+        const on = byPath.get(a.path.toLowerCase());
+        const facts = [a.trainedOn && `Trained on ${a.trainedOn}`, a.rank && `rank ${a.rank}`, formatBytes(a.sizeBytes)].filter(Boolean).join(' · ');
+        return (
+          <div key={a.path}>
+            <Field label={adapterLabel(a.fileName)} description={facts}>
+              <Switch checked={!!on} onCheckedChange={(v) => toggle(a.path, v)} />
+            </Field>
+            {on && (
+              <div className="flex items-center gap-3 pb-3">
+                <span className="w-16 text-[12.5px] text-muted-foreground">Strength</span>
+                <Slider value={on.scale} min={0} max={2} step={0.05} onChange={(v) => setScale(a.path, v)} />
+                <span className="w-10 text-right text-[12.5px] tabular-nums">{on.scale.toFixed(2)}</span>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {orphans.map((l) => (
+        <Field key={l.path} label={adapterLabel(l.path.split(/[\\/]/).pop() ?? l.path)} description="Missing from your library, or it does not fit this model. Loading will fail until it is removed.">
+          <Button variant="outline" size="sm" onClick={() => toggle(l.path, false)}>
+            Remove
+          </Button>
+        </Field>
+      ))}
+      {selected.length > 0 && (
+        <p className="py-2 text-[12px] leading-relaxed text-muted-foreground">
+          An adapter applied on the fly makes replies slower (about a quarter on a 4B model). 1.00 is the strength it was trained at.
+        </p>
+      )}
+    </Group>
+  );
+}
+
 function LlamaCppLoadSettings({ detail, cfg, set }: { detail: ModelDetail; cfg: LoadConfig; set: (patch: Partial<LoadConfig>) => void }) {
   const g = detail.gguf;
   const layers = g?.blockCount ?? 32;
@@ -125,6 +179,8 @@ function LlamaCppLoadSettings({ detail, cfg, set }: { detail: ModelDetail; cfg: 
           </Field>
         )}
       </Group>
+
+      {!detail.entry.capabilities.embedding && <AdapterSettings detail={detail} cfg={cfg} set={set} />}
 
       <Group title="Performance">
         <Field label="Flash attention" description="Faster, leaner attention. Required for a quantized V cache.">
@@ -193,13 +249,27 @@ function LlamaCppLoadSettings({ detail, cfg, set }: { detail: ModelDetail; cfg: 
         <Field label="Seed">
           <NumberInput value={cfg.seed} onChange={(seed) => set({ seed })} placeholder="Random" />
         </Field>
-        {!!g?.mtpLayers && (
-          <Field label="Multi-token prediction" description="This model has its own layers for guessing the next few tokens; the model checks each guess, so replies are the same, only faster. Needs llama.cpp b10685 or newer; a draft model below takes precedence.">
+        {(!!g?.mtpLayers || !!detail.entry.mtpPath) && (
+          <Field
+            label="Multi-token prediction"
+            description={`${detail.entry.mtpPath ? `Uses ${detail.entry.mtpPath.split(/[\\/]/).pop()}, a small file with this model's own layers` : 'This model has its own layers'} for guessing the next few tokens; the model checks each guess, so replies are the same, only faster. Needs llama.cpp b10685 or newer; a draft model below takes precedence.`}
+          >
             <Switch checked={cfg.mtp} onCheckedChange={(mtp) => set({ mtp })} />
           </Field>
         )}
         <Field stacked label="Speculative decoding draft model" description="Path to a small GGUF from the same family to speed up generation.">
           <Input value={cfg.draftModelPath ?? ''} placeholder="C:\\models\\draft.gguf" onChange={(e) => set({ draftModelPath: e.target.value || null })} />
+        </Field>
+        <Field
+          label="Draft tokens"
+          description="Most tokens guessed ahead per step. More is not always faster: the full model checks every guess. Auto uses 2 when part of the model runs from RAM."
+        >
+          <Select
+            value={cfg.draftMax === null ? 'auto' : String(cfg.draftMax)}
+            disabled={!cfg.draftModelPath && !(cfg.mtp && (!!g?.mtpLayers || !!detail.entry.mtpPath))}
+            onChange={(v) => set({ draftMax: v === 'auto' ? null : Number(v) })}
+            options={[{ value: 'auto', label: 'Auto' }, ...[1, 2, 3, 4, 6, 8].map((n) => ({ value: String(n), label: String(n) }))]}
+          />
         </Field>
         <Field stacked label="Chat template override" description="Path to a .jinja file. Leave empty to use the template embedded in the GGUF.">
           <Input value={cfg.chatTemplateFile ?? ''} placeholder="Embedded template" onChange={(e) => set({ chatTemplateFile: e.target.value || null })} />
