@@ -5,7 +5,8 @@ import { branchPath, latestLeaf, siblingsOf } from '../../src/shared/message-tre
 import type { Message } from '../../src/shared/types/chat';
 import { parseChartSpec, parseVizBlocks, vizFileName, vizKindOf } from '../../src/shared/viz';
 import { sanitizeSvg, sizedSvg } from '../../src/shared/design/svg';
-import { fitToContext, truncateMiddle } from '../../src/main/chat/context-window';
+import { contextAfterCompaction, contextUsedTokens, formatTokens, statsScale } from '../../src/shared/context-usage';
+import { compactionLimit, fitToContext, parseContextOverflow, truncateMiddle } from '../../src/main/chat/context-window';
 import { buildSystemPrompt, cleanTitle, fallbackTitle, parseFollowUps, parseParamsBillions, supportsArtifactInstructions } from '../../src/main/chat/prompts';
 import type { ProviderMessage } from '../../src/main/providers/types';
 
@@ -89,6 +90,80 @@ describe('fitToContext', () => {
     expect(out.length).toBeLessThan(2200);
     expect(out.startsWith('start-')).toBe(true);
     expect(out.endsWith('-end')).toBe(true);
+  });
+});
+
+describe('auto-compact helpers', () => {
+  it('starts compacting at the threshold, never above the hard budget', () => {
+    expect(compactionLimit(131_072, 126_976, true, 80)).toBe(104_857);
+    expect(compactionLimit(8192, 6144, true, 80)).toBe(6144);
+    expect(compactionLimit(131_072, 126_976, false, 80)).toBe(126_976);
+  });
+
+  it('recognizes a context overflow and reads the real request size', () => {
+    expect(parseContextOverflow('request (131154 tokens) exceeds the available context size (131072 tokens), try increasing it')).toEqual({ promptTokens: 131_154 });
+    expect(parseContextOverflow("This model's maximum context length is 8192 tokens. However, you requested 9,100 tokens (8,000 in the messages)")).toEqual({ promptTokens: 9100 });
+    expect(parseContextOverflow('Prompt is too long for the context window')).toEqual({});
+    expect(parseContextOverflow('connect ECONNREFUSED 127.0.0.1:8080')).toBeNull();
+    expect(parseContextOverflow('The model returned an empty response.')).toBeNull();
+  });
+});
+
+describe('context usage after a compaction', () => {
+  const reply = (id: string, parentId: string, createdAt: number, extra: Partial<Message> = {}): Message => ({ ...msg(id, parentId, 'assistant', createdAt), ...extra });
+  const measured = { promptTokens: 120_000, completionTokens: 1_000, context: { system: 20_000, tools: 10_000, history: 80_000 } };
+  const compaction = { type: 'compaction' as const, round: 1, summary: 'Short summary.', compactedRounds: 1, wholeTurn: true, tokensBefore: 121_000, tokensAfter: 33_000 };
+
+  it('uses the last measurement until a compaction comes after it', () => {
+    const path = [msg('u1', null, 'user', 1), reply('a1', 'u1', 2, { stats: measured })];
+    expect(contextUsedTokens(path)).toBe(121_000);
+    expect(contextAfterCompaction(path)).toBeNull();
+  });
+
+  it('shows the size the summary left, plus what was said since, instead of the old measurement', () => {
+    const path = [msg('u1', null, 'user', 1), reply('a1', 'u1', 2, { stats: measured, parts: [compaction] })];
+    expect(contextAfterCompaction(path)).toEqual({ tokens: 33_000, index: 1 });
+    expect(contextUsedTokens(path)).toBe(33_000);
+    const later = [...path, msg('u2', 'a1', 'user', 3)];
+    expect(contextUsedTokens(later)!).toBeGreaterThan(33_000);
+    expect(contextUsedTokens(later)!).toBeLessThan(33_100);
+  });
+
+  it('goes back to measuring once a reply follows the compaction', () => {
+    const path = [
+      msg('u1', null, 'user', 1),
+      reply('a1', 'u1', 2, { stats: measured, parts: [compaction] }),
+      msg('u2', 'a1', 'user', 3),
+      reply('a2', 'u2', 4, { stats: { promptTokens: 34_000, completionTokens: 500 } }),
+    ];
+    expect(contextAfterCompaction(path)).toBeNull();
+    expect(contextUsedTokens(path)).toBe(34_500);
+  });
+
+  it('counts only the last round of an agent turn, without its thinking', () => {
+    const stats = { promptTokens: 12_000, completionTokens: 15_000, lastCompletionTokens: 600, reasoningTokens: 200 };
+    expect(contextUsedTokens([msg('u1', null, 'user', 1), reply('a1', 'u1', 2, { stats })])).toBe(12_400);
+  });
+
+  it('shows the summary size when a turn stopped before the request after its compaction was measured', () => {
+    const midTurn = { type: 'compaction' as const, round: 3, summary: 'Short.', compactedRounds: 3, tokensBefore: 28_000, tokensAfter: 7_000 };
+    const stopped = (measuredRound: number) => [msg('u1', null, 'user', 1), reply('a1', 'u1', 2, { stats: { promptTokens: 28_000, completionTokens: 500, measuredRound }, parts: [midTurn] })];
+    expect(contextUsedTokens(stopped(2))).toBe(7_000);
+    expect(contextUsedTokens(stopped(3))).toBe(28_500);
+  });
+
+  it('counts attachments not yet measured, and skips failed replies', () => {
+    const path = [msg('u1', null, 'user', 1), reply('a1', 'u1', 2, { stats: measured })];
+    const file = { ...msg('u2', 'a1', 'user', 3), attachments: [{ id: 'f', name: 'f.pdf', mime: 'application/pdf', kind: 'text', size: 1, tokens: 9_000 }] } as Message;
+    const failed = reply('a2', 'u2', 4, { status: 'error', content: 'x'.repeat(36_000) });
+    expect(contextUsedTokens([...path, file, failed])!).toBeGreaterThan(130_000);
+    expect(contextUsedTokens([...path, file, failed])!).toBeLessThan(131_000);
+  });
+
+  it('scales estimates by how far they ran below the real count, and formats counts', () => {
+    expect(statsScale(measured)).toBeCloseTo(120_000 / 110_000);
+    expect(statsScale(undefined)).toBe(1);
+    expect([formatTokens(950), formatTokens(1_500), formatTokens(132_000)]).toEqual(['950', '1.5K', '132K']);
   });
 });
 

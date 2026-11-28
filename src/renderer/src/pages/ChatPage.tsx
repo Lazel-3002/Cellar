@@ -1,13 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { ArrowDown, ChevronDown, FolderClosed, Ghost, Pencil, Star, Trash } from 'lucide-react';
+import { ArrowDown, Bookmark, ChevronDown, FolderClosed, Ghost, Pencil, Star, Trash } from 'lucide-react';
+import { toast } from 'sonner';
 import { branchPath, siblingsOf } from '@shared/message-tree';
+import { contextUsedTokens } from '@shared/context-usage';
 import type { Conversation } from '@shared/types/chat';
 import { AssistantMessage, UserMessage } from '@/components/chat/Messages';
+import { ExportMenu } from '@/components/chat/ExportMenu';
 import { Composer } from '@/components/composer/Composer';
 import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuSub, MenuTrigger } from '@/components/ui/menu';
-import { Badge, EmptyState, Spinner } from '@/components/ui/misc';
+import { Badge, EmptyState, Spinner, Tip } from '@/components/ui/misc';
 import { invoke } from '@/lib/ipc';
 import { useConversation, useModels, useProjects } from '@/lib/queries';
 import { conversationRoute } from '@/lib/tasks';
@@ -15,10 +18,11 @@ import { formatContext } from '@/lib/utils';
 import { isLive, useStreams } from '@/stores/streams';
 import { useUi } from '@/stores/ui';
 
-function ChatHeader({ conversation, contextUsed, contextMax }: { conversation: Conversation; contextUsed?: number; contextMax?: number }) {
+function ChatHeader({ conversation, streaming, contextUsed, contextMax }: { conversation: Conversation; streaming: boolean; contextUsed?: number; contextMax?: number }) {
   const navigate = useNavigate();
   const { data: projects = [] } = useProjects();
   const [renaming, setRenaming] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState(conversation.title);
   const project = projects.find((p) => p.id === conversation.projectId);
   useEffect(() => setTitle(conversation.title), [conversation.title]);
@@ -26,6 +30,19 @@ function ChatHeader({ conversation, contextUsed, contextMax }: { conversation: C
   const commit = () => {
     setRenaming(false);
     if (title.trim() && title !== conversation.title) void invoke('chat:rename', conversation.id, title);
+  };
+
+  // Moves the incognito chat into a normal chat and opens it there.
+  const saveToChats = async () => {
+    setSaving(true);
+    try {
+      const id = await invoke('chat:saveIncognito', conversation.id);
+      void navigate({ to: conversationRoute('chat'), params: { conversationId: id }, replace: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save this chat.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -82,6 +99,8 @@ function ChatHeader({ conversation, contextUsed, contextMax }: { conversation: C
                 <MenuSeparator />
               </>
             )}
+            <ExportMenu conversationId={conversation.id} />
+            <MenuSeparator />
             <MenuItem
               icon={<Trash />}
               destructive
@@ -96,6 +115,18 @@ function ChatHeader({ conversation, contextUsed, contextMax }: { conversation: C
         </Menu>
       )}
       <div className="flex-1" />
+      {conversation.incognito && (
+        <Tip label={streaming ? 'Wait for the reply to finish' : 'Save to your chats. Leaving an incognito chat deletes it.'}>
+          <button
+            disabled={streaming || saving}
+            onClick={() => void saveToChats()}
+            className="no-drag mr-2 flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-fg-2 hover:bg-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+          >
+            <Bookmark className="size-3.5" />
+            <span className="hidden sm:inline">Save to chats</span>
+          </button>
+        </Tip>
+      )}
       {contextUsed && contextMax ? (
         <span className="mr-2 hidden text-[12px] text-muted-foreground tabular-nums md:inline" title="Tokens used by the last exchange / loaded context length">
           {formatContext(contextUsed)} / {formatContext(contextMax)} context
@@ -156,7 +187,9 @@ export function ChatPage() {
 
   const lastAssistant = [...path].reverse().find((m) => m.role === 'assistant' && m.stats);
   const usedModel = lastAssistant?.model ? models.find((m) => m.ref.providerId === lastAssistant.model!.providerId && m.ref.modelId === lastAssistant.model!.modelId) : undefined;
-  const contextUsed = lastAssistant?.stats?.promptTokens && lastAssistant.stats.completionTokens ? lastAssistant.stats.promptTokens + lastAssistant.stats.completionTokens : undefined;
+  // The server only reports usage once a reply finishes, so messages sent since then are estimated, and
+  // after /compact the size the summary left stands in for the (now outdated) last measurement.
+  const contextUsed = contextUsedTokens(path);
 
   if (isLoading) {
     return (
@@ -183,7 +216,7 @@ export function ChatPage() {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      {slot && createPortal(<ChatHeader conversation={data.conversation} contextUsed={contextUsed} contextMax={usedModel?.loadedContextLength} />, slot)}
+      {slot && createPortal(<ChatHeader conversation={data.conversation} streaming={!!streamingMessage} contextUsed={contextUsed} contextMax={usedModel?.loadedContextLength} />, slot)}
       <div
         ref={scroller}
         onScroll={(e) => {

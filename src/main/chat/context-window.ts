@@ -9,7 +9,31 @@ export function estimateTokens(text: string): number {
 }
 
 export function messageTokens(m: ProviderMessage): number {
-  return estimateTokens(m.content) + 6 + (m.images?.length ?? 0) * IMAGE_TOKENS;
+  // `reasoning` is only set here for templates that keep earlier thinking, where it takes up room too.
+  return estimateTokens(m.content) + estimateTokens(m.reasoning ?? '') + 6 + (m.images?.length ?? 0) * IMAGE_TOKENS;
+}
+
+/**
+ * Token count at which older work is summarized: the auto-compact threshold (a share of the context
+ * window), never above the hard budget. With auto-compact off it is the hard budget itself.
+ */
+export function compactionLimit(contextLength: number, budget: number, autoCompact: boolean, thresholdPercent: number): number {
+  if (!autoCompact) return budget;
+  return Math.min(budget, Math.floor((contextLength * thresholdPercent) / 100));
+}
+
+/**
+ * Whether a provider error means "the prompt did not fit". Servers that say how big the request was
+ * (llama.cpp, OpenAI-style) give `promptTokens`, so the estimate can be corrected from it.
+ */
+export function parseContextOverflow(message: string): { promptTokens?: number } | null {
+  const number = (s: string | undefined) => (s ? Number(s.replace(/[,_]/g, '')) : undefined);
+  const llama = /request \(([\d,]+) tokens\) exceeds the available context size/i.exec(message);
+  if (llama) return { promptTokens: number(llama[1]) };
+  const openai = /maximum context length is [\d,]+ tokens[\s\S]*?(?:requested|resulted in|you requested)\s+([\d,]+)\s+tokens/i.exec(message);
+  if (openai) return { promptTokens: number(openai[1]) };
+  if (/(?:exceeds?|exceeded|too (?:long|large|many)).{0,60}(?:context|tokens)|context (?:length|size|window).{0,60}(?:exceed|too (?:long|small))|maximum context length|prompt is too long/i.test(message)) return {};
+  return null;
 }
 
 export interface FitResult {

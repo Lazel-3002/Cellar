@@ -92,7 +92,7 @@ export function ContextInfoPanel({ info, onClose }: ContextInfoPanelProps) {
 
       {/* Note about real data */}
       <div className="mt-2.5 text-[11px] text-muted-foreground/70">
-        Total is real token usage from provider stats. Breakdown below is a proportional estimate of what's in the prompt.
+        Total comes from the model's own token counts (estimated for anything said since, or right after a compaction). The split is an estimate of what the prompt holds.
       </div>
     </div>
   );
