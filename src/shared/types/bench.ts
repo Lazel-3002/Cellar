@@ -31,6 +31,8 @@ export interface BenchRunSettings {
   /** Each task this many times (1–5). */
   repeats: number;
   thinking: ThinkingLevel;
+  /** A token limit chosen for every reply, thinking included (not set: each task's usual limit). */
+  maxTokens?: number | null;
   /** null: the fixed benchmark tasks; a string: fresh tasks from this seed (not compared on the leaderboard). */
   seed: string | null;
   /** The model's own preset as the run used it: the sampling set there, and the context length. Filled in when the run starts. */
@@ -127,6 +129,7 @@ export interface BenchLeaderboardRow {
   finishedAt: number;
   repeats: number;
   thinking: ThinkingLevel;
+  maxTokens?: number | null;
   mode: BenchMode;
   summary: BenchSummary;
 }

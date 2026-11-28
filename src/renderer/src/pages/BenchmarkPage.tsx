@@ -20,6 +20,8 @@ const refKey = (ref: ModelRef) => `${ref.providerId}::${ref.modelId}`;
 const pct = (score: number | null | undefined) => (score === null || score === undefined ? '—' : `${Math.round(score * 100)}%`);
 const SUITE_TITLE: Record<BenchSuiteId, string> = { reasoning: 'Reasoning', instructions: 'Instructions', coding: 'Coding', tools: 'Tool use', bugs: 'Bug hunting', speed: 'Speed' };
 const GRADED: BenchSuiteId[] = ['reasoning', 'instructions', 'coding', 'tools', 'bugs'];
+const LIMIT_CHOICES = [2048, 4096, 8192, 16_384, 32_768, 65_536];
+const limitLabel = (n: number) => (n % 1024 === 0 ? `${n / 1024}k` : n.toLocaleString('en-US'));
 
 /** Refetch benchmark queries whenever a run changes. */
 function useBenchEvents(): void {
@@ -84,14 +86,14 @@ function Leaderboard({ rows }: { rows: BenchLeaderboardRow[] }) {
         </thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={`${refKey(row.model)}-${row.thinking}`} className="border-t border-divider">
+            <tr key={`${refKey(row.model)}-${row.thinking}-${row.maxTokens ?? ''}`} className="border-t border-divider">
               <td className="px-3 py-2">
                 <Link to="/benchmark/$runId" params={{ runId: row.runId }} className="text-foreground hover:underline">
                   <span className="mr-2 text-muted-foreground tabular-nums">{i + 1}.</span>
                   {row.modelName}
                 </Link>
                 <span className="ml-2 text-[11.5px] text-muted-foreground">
-                  thinking {row.thinking === 'off' ? 'off' : 'on'} · ×{row.repeats}
+                  thinking {row.thinking}{row.maxTokens ? ` · ${limitLabel(row.maxTokens)} limit` : ''} · ×{row.repeats}
                 </span>
               </td>
               <td className={cn('px-3 py-2 text-right font-medium tabular-nums', scoreTone(row.summary.overall))}>{pct(row.summary.overall)}</td>
@@ -126,7 +128,10 @@ function NewRun({ suites }: { suites: BenchSuiteInfo[] }) {
   const [mode, setMode] = useState<BenchMode>('quick');
   const [chosenSuites, setChosenSuites] = useState<BenchSuiteId[]>(['speed', 'reasoning', 'instructions', 'coding', 'tools', 'bugs']);
   const [repeats, setRepeats] = useState('1');
-  const [thinking, setThinking] = useState<ThinkingLevel>('on');
+  const [thinkingOn, setThinkingOn] = useState(true);
+  const [effort, setEffort] = useState<ThinkingLevel>('medium');
+  const thinking: ThinkingLevel = thinkingOn ? effort : 'off';
+  const [tokenLimit, setTokenLimit] = useState('default');
   const [fresh, setFresh] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -138,7 +143,7 @@ function NewRun({ suites }: { suites: BenchSuiteInfo[] }) {
     setBusy(true);
     try {
       const refs = picked.map((key) => chatModels.find((m) => refKey(m.ref) === key)!.ref);
-      const ids = await invoke('bench:start', { mode, models: refs, suites: chosenSuites, repeats: Number(repeats), thinking, seed: fresh ? `fresh-${Date.now()}` : null });
+      const ids = await invoke('bench:start', { mode, models: refs, suites: chosenSuites, repeats: Number(repeats), thinking, maxTokens: thinkingOn && tokenLimit !== 'default' ? Number(tokenLimit) : null, seed: fresh ? `fresh-${Date.now()}` : null });
       toast.success(ids.length === 1 ? 'Benchmark started' : `${ids.length} runs queued, one model after another`);
       void navigate({ to: '/benchmark/$runId', params: { runId: ids[0] } });
     } catch (err) {
@@ -196,8 +201,20 @@ function NewRun({ suites }: { suites: BenchSuiteInfo[] }) {
             </div>
             <div>
               <div className="mb-1 text-[12.5px] text-muted-foreground">Thinking</div>
-              <Segmented size="sm" value={thinking === 'off' ? 'off' : 'on'} onChange={(v) => setThinking(v as ThinkingLevel)} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
+              <Segmented size="sm" value={thinkingOn ? 'on' : 'off'} onChange={(v) => setThinkingOn(v === 'on')} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
             </div>
+            {thinkingOn && (
+              <div title="Only models with an effort setting use this; on/off-only models just think.">
+                <div className="mb-1 text-[12.5px] text-muted-foreground">Effort</div>
+                <Segmented size="sm" value={effort} onChange={(v) => setEffort(v as ThinkingLevel)} options={[{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }]} />
+              </div>
+            )}
+            {thinkingOn && (
+              <div title="The most tokens one reply may use, thinking and answer together. A model that thinks past it is cut off and fails the task. Default: each task's usual limit (Quick: 4,096).">
+                <div className="mb-1 text-[12.5px] text-muted-foreground">Thinking token limit</div>
+                <Segmented size="sm" value={tokenLimit} onChange={setTokenLimit} options={[{ value: 'default', label: 'Default' }, ...LIMIT_CHOICES.map((n) => ({ value: String(n), label: limitLabel(n) }))]} />
+              </div>
+            )}
             <div>
               <div className="mb-1 text-[12.5px] text-muted-foreground">Fresh tasks</div>
               <Switch checked={fresh} onCheckedChange={setFresh} />
@@ -359,7 +376,7 @@ export function BenchmarkRunPage() {
           )}
         </div>
         <div className="mb-5 text-[12.5px] text-muted-foreground">
-          {STATUS_LABEL[run.status]} · {(run.settings.mode ?? 'full') === 'quick' ? 'Quick' : 'Full'} · {run.settings.suites.map((s) => SUITE_TITLE[s]).join(', ')} · ×{run.settings.repeats} · thinking {run.settings.thinking === 'off' ? 'off' : 'on'} · {run.settings.seed ? 'fresh tasks' : `benchmark v${run.version}`} · {relativeTime(run.createdAt)}
+          {STATUS_LABEL[run.status]} · {(run.settings.mode ?? 'full') === 'quick' ? 'Quick' : 'Full'} · {run.settings.suites.map((s) => SUITE_TITLE[s]).join(', ')} · ×{run.settings.repeats} · thinking {run.settings.thinking}{run.settings.maxTokens ? ` (${limitLabel(run.settings.maxTokens)} tokens)` : ''} · {run.settings.seed ? 'fresh tasks' : `benchmark v${run.version}`} · {relativeTime(run.createdAt)}
           {run.error && <span className="text-danger"> · {run.error}</span>}
         </div>
         {run.settings.sampling && <SamplingLine sampling={run.settings.sampling} />}

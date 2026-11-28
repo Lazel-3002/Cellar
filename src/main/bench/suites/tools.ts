@@ -6,7 +6,7 @@
 import { calculate } from '@shared/math/calc';
 import type { ProviderMessage, ToolSchema } from '../../providers/types';
 import { ask, loopVerdict, TIME_LIMIT_MS } from '../model';
-import type { BenchTask, Suite } from './types';
+import { replyLimit, type BenchTask, type Suite } from './types';
 
 const str = (description: string) => ({ type: 'string', description });
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolSchema => ({
@@ -215,7 +215,7 @@ function toolTask(c: ToolCase): BenchTask {
     async run(ctx) {
       const messages = messagesFor(c);
       const prompt = [c.request, ...(c.history ?? []).flatMap((t) => t.calls.map((call) => `→ ${call.name}(${JSON.stringify(call.args)})\n← ${call.result}`))].join('\n\n');
-      const maxTokens = Math.min(8192, ctx.maxTokens ?? Infinity);
+      const maxTokens = replyLimit(8192, ctx);
       const answer = await ask(ctx.entry, messages, { thinking: ctx.thinking, maxTokens, tools: BENCH_TOOLS, signal: ctx.signal });
       const detailBase = { prompt, reasoning: answer.reasoning || undefined };
       const output = [answer.text, ...answer.toolCalls.map((t) => `→ ${t.name}(${t.arguments})`)].filter(Boolean).join('\n');

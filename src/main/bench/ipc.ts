@@ -14,6 +14,7 @@ const runRequest = z.object({
   suites: z.array(z.enum(['reasoning', 'instructions', 'coding', 'tools', 'bugs', 'speed'])).min(1),
   repeats: z.number().int().min(1).max(5),
   thinking: z.enum(['off', 'on', 'low', 'medium', 'high']),
+  maxTokens: z.number().int().min(512).max(262_144).nullable().optional(),
   seed: z.string().max(80).nullable(),
 });
 

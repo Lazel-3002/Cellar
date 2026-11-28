@@ -153,7 +153,7 @@ export function leaderboard(version: number, mode: BenchMode): BenchLeaderboardR
     .filter((r) => r.settings.seed === null && r.summary && (r.settings.mode ?? 'full') === mode);
   const rows = new Map<string, BenchLeaderboardRow>();
   for (const r of runs) {
-    const key = `${r.model.providerId}::${r.model.modelId}::${r.settings.thinking}`;
+    const key = `${r.model.providerId}::${r.model.modelId}::${r.settings.thinking}::${r.settings.maxTokens ?? ''}`;
     let row = rows.get(key);
     if (!row) {
       row = {
@@ -163,6 +163,7 @@ export function leaderboard(version: number, mode: BenchMode): BenchLeaderboardR
         finishedAt: r.finishedAt ?? r.createdAt,
         repeats: r.settings.repeats,
         thinking: r.settings.thinking,
+        maxTokens: r.settings.maxTokens ?? null,
         mode,
         summary: { suites: [], overall: null, speed: {}, completionTokens: 0, seconds: 0 },
       };

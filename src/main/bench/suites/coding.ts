@@ -2,7 +2,7 @@
 import { ask, loopVerdict, TIME_LIMIT_MS } from '../model';
 import { extractCode, runCode, type CodeTest } from '../sandbox';
 import { CODING_PROBLEMS, type CodingProblem } from './coding-problems';
-import type { BenchTask, Suite } from './types';
+import { replyLimit, type BenchTask, type Suite } from './types';
 
 const QUICK = 6;
 
@@ -43,7 +43,7 @@ function codingTask(p: CodingProblem): BenchTask {
     title: p.title,
     async run(ctx) {
       const prompt = codingPrompt(p);
-      const maxTokens = Math.min(16_384, ctx.maxTokens ?? Infinity);
+      const maxTokens = replyLimit(16_384, ctx);
       const answer = await ask(ctx.entry, [{ role: 'user', content: prompt }], { thinking: ctx.thinking, maxTokens, signal: ctx.signal });
       const code = extractCode(answer.text);
       const detail = { prompt, output: answer.text, reasoning: answer.reasoning || undefined, expected: `${p.tests.length} hidden tests` };

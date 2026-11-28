@@ -9,7 +9,12 @@ export interface TaskContext {
   signal: AbortSignal;
   /** An upper limit on answer length for the whole run (Quick mode). */
   maxTokens?: number;
+  /** A limit the user chose for every reply (thinking included): used as it is, even above a task's usual one. */
+  tokenLimit?: number;
 }
+
+/** How many tokens one reply may take: the user's own limit, else the task's usual one (kept under the Quick cap). */
+export const replyLimit = (usual: number, ctx: TaskContext): number => ctx.tokenLimit ?? Math.min(usual, ctx.maxTokens ?? Infinity);
 
 export interface TaskOutcome {
   passed: boolean;
@@ -52,7 +57,7 @@ export function questionTask(spec: {
     title: spec.title,
     async run(ctx) {
       const messages = [...(spec.system ? [{ role: 'system' as const, content: spec.system }] : []), { role: 'user' as const, content: spec.prompt }];
-      const maxTokens = Math.min(spec.maxTokens ?? 16_384, ctx.maxTokens ?? Infinity);
+      const maxTokens = replyLimit(spec.maxTokens ?? 16_384, ctx);
       const answer = await ask(ctx.entry, messages, { thinking: ctx.thinking, maxTokens, signal: ctx.signal });
       const detail = { prompt: spec.prompt, output: answer.text, reasoning: answer.reasoning || undefined, expected: spec.expected };
       if (answer.loop) return { passed: false, score: 0, answer, detail: { ...detail, verdict: loopVerdict(answer.loop) } };

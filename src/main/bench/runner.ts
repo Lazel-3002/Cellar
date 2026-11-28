@@ -2,7 +2,8 @@
  * Runs benchmark runs one at a time (one model each): every suite's tasks for every repeat, each result
  * saved with its transcript as it finishes, then a summary for the leaderboard.
  */
-import { BENCH_VERSION, QUICK_MAX_TOKENS, type BenchMode, type BenchResult, type BenchRun, type BenchRunRequest, type BenchSpeed, type BenchSuiteId, type BenchSuiteInfo, type BenchSummary } from '@shared/types/bench';
+import { offeredEffort } from '@shared/reasoning';
+import { BENCH_VERSION, QUICK_MAX_TOKENS,type BenchMode, type BenchResult, type BenchRun, type BenchRunRequest, type BenchSpeed, type BenchSuiteId, type BenchSuiteInfo, type BenchSummary } from '@shared/types/bench';
 import type { ThinkingLevel } from '@shared/types/chat';
 import type { ModelEntry } from '@shared/types/models';
 import { logger } from '../lib/log';
@@ -37,7 +38,8 @@ export const seedFor = (seed: string | null) => seed ?? `v${BENCH_VERSION}`;
 export function thinkingFor(entry: ModelEntry, wanted: ThinkingLevel): ThinkingLevel {
   if (entry.reasoningStyle === 'none') return 'off';
   if (wanted === 'off') return 'off';
-  return entry.reasoningStyle === 'effort' || entry.reasoningStyle === 'effort-off' ? (wanted === 'on' ? 'medium' : wanted) : 'on';
+  // Recorded as the level the model really gets: a template without Low (or Medium) runs the one that sends the same.
+  return entry.reasoningStyle === 'effort' || entry.reasoningStyle === 'effort-off' ? offeredEffort(wanted === 'on' ? 'medium' : wanted, entry.effortValues) : 'on';
 }
 
 const SAMPLING_KEYS = ['temperature', 'topK', 'topP', 'minP', 'repeatPenalty', 'presencePenalty', 'frequencyPenalty', 'dryMultiplier', 'xtcProbability', 'xtcThreshold', 'seed'] as const;
@@ -104,7 +106,7 @@ class BenchRunner {
     for (const ref of request.models) {
       const entry = await providers.findModel(ref);
       if (!entry) throw new Error('One of the models is not available right now.');
-      const settings = { mode: request.mode ?? 'full', suites, repeats, thinking: request.thinking, seed: request.seed?.trim() || null };
+      const settings = { mode: request.mode ?? 'full', suites, repeats, thinking: thinkingFor(entry, request.thinking), maxTokens: request.maxTokens ?? null, seed: request.seed?.trim() || null };
       const run = createRun(entry.ref, entry.displayName, settings, BENCH_VERSION);
       const seed = seedFor(settings.seed);
       const total = suites.reduce((sum, id) => {
@@ -213,7 +215,7 @@ class BenchRunner {
           const started = Date.now();
           let result: Omit<BenchResult, 'id'>;
           try {
-            const outcome = await task.run({ entry, thinking, signal, maxTokens });
+            const outcome = await task.run({ entry, thinking, signal, maxTokens, tokenLimit: run.settings.maxTokens ?? undefined });
             Object.assign(extra, outcome.speed);
             const a = outcome.answer;
             result = {
