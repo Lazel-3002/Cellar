@@ -4,7 +4,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { ImageAspect, ImageGenerateRequest, ImageJob, ImageSettings, ImageVersion } from '@shared/types/image';
 import type { LoadedModelInfo } from '@shared/types/models';
 import { attachmentFromBytes, attachmentImage } from '../chat/attachments';
@@ -15,6 +15,8 @@ import { errorMessage, newId } from '../lib/util';
 import { loadedModels, loadModel, unloadModel } from '../services/models';
 import { settings } from '../services/settings';
 import { gpuGate } from '../system/gpu-gate';
+import { decisionServer } from '../computer/decision-server';
+import { detectHardware } from '../system/hardware';
 import { paths } from '../system/paths';
 import { imageRuntime } from './runtime';
 import { addVersion, getProject, MAX_REFS } from './store';
@@ -39,6 +41,20 @@ export const MARKS_NOTE =
   'The colored circles, lines, arrows and scribbles drawn on <image1> only show where to make the changes. Remove all of these marks: they must not appear in the result. Keep everything else unchanged.';
 
 const TRANSPARENT_PREFIX = 'This is an RGBA image with transparency.';
+
+/** Qwen Image 2.1 Turbo is distilled for this one 8-step schedule at CFG 1 (its model card); the default schedule draws another picture. */
+const TURBO_SIGMAS = [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0];
+
+/**
+ * An explicit graphics-memory budget (GiB) for stable-diffusion.cpp. Its newer builds (master-1056) read the free VRAM
+ * of an RTX 5060 as 0 MB and then fail encoding the prompt ("cannot make enough memory available"); a given budget
+ * skips that reading. Null for the CPU build or when the card is unknown.
+ */
+async function vramBudgetGiB(variant: string): Promise<number | null> {
+  if (variant === 'cpu') return null;
+  const total = (await detectHardware().catch(() => null))?.gpus[0]?.vramTotalBytes ?? 0;
+  return total > 0 ? Math.max(2, Math.floor((total / 1024 ** 3) * 0.6)) : null;
+}
 
 export function buildPrompt(prompt: string, options: { marked: boolean; transparent: boolean }): string {
   let text = prompt.trim();
@@ -158,7 +174,10 @@ class ImageEngine {
     const next = this.queue.shift();
     if (!next) return this.finishRun();
     this.running = { id: next.job.id, child: null, cancelled: false };
-    if (!this.releaseGpu && settings.get().imageFreeVram) this.releaseGpu = gpuGate.hold('Image');
+    if (!this.releaseGpu && settings.get().imageFreeVram) {
+      this.releaseGpu = gpuGate.hold('Image');
+      decisionServer.stop();
+    }
     let job = next.job;
     const update = (patch: Partial<ImageJob>) => {
       job = { ...job, ...patch };
@@ -256,13 +275,16 @@ class ImageEngine {
 
       const output = join(dir, 'out.png');
       const prompt = buildPrompt(request.prompt, { marked: !!request.markedPng, transparent: s.transparent });
+      const turbo = /turbo/i.test(basename(found.denoiser));
+      const steps = turbo ? TURBO_SIGMAS.length - 1 : s.steps;
+      const cfg = turbo ? 1 : s.cfg;
       const args = [
         '--diffusion-model', found.denoiser,
         '--vae', found.vae,
         '--llm', found.encoder,
         '-p', prompt,
-        '--steps', String(s.steps),
-        '--cfg-scale', String(s.cfg),
+        '--steps', String(steps),
+        '--cfg-scale', String(cfg),
         '--sampling-method', 'euler',
         '-W', String(size.width),
         '-H', String(size.height),
@@ -271,11 +293,14 @@ class ImageEngine {
         '--diffusion-fa',
         '-o', output,
       ];
+      if (turbo) args.push('--sigmas', TURBO_SIGMAS.join(','));
       if (edit && found.vision) args.push('--llm_vision', found.vision);
       for (const file of inputs) args.push('-r', file);
       if (s.cleanDecode) args.push('--backend', 'vae=cpu');
+      const budget = await vramBudgetGiB(status.runtime.variant);
+      if (budget) args.push('--max-vram', String(budget));
 
-      update({ stage: 'loading', steps: s.steps });
+      update({ stage: 'loading', steps });
       const started = Date.now();
       await this.spawn(status.runtime.cliPath, args, status.runtime.dir, update);
       const bytes = await readFile(output).catch(() => null);
@@ -290,8 +315,8 @@ class ImageEngine {
         width: dims.width,
         height: dims.height,
         seed,
-        steps: s.steps,
-        cfg: s.cfg,
+        steps,
+        cfg,
         refs,
         marked: !!request.markedPng,
         durationMs: Date.now() - started,
@@ -309,7 +334,7 @@ class ImageEngine {
       let stage: ImageJob['stage'] = 'loading';
       const onData = (chunk: Buffer) => {
         const text = chunk.toString('utf8');
-        for (const line of text.split(/[\r\n]+/)) if (/\[(ERROR|WARN)/.test(line)) tail.push(line.trim());
+        for (const line of text.split(/[\r\n]+/)) if (/\[(E|W|ERROR|WARN)\]/.test(line)) tail.push(line.trim());
         if (tail.length > 20) tail.splice(0, tail.length - 20);
         const p = parseProgress(text);
         // Stages only move forward (the tensor-loading bars count in GB/s, so they never read as steps).
@@ -325,8 +350,11 @@ class ImageEngine {
       child.on('close', (code) => {
         if (code === 0) resolve();
         else {
-          const detail = tail.filter((l) => l.includes('ERROR')).slice(-2).join(' ') || tail.slice(-2).join(' ');
-          reject(new Error(`stable-diffusion.cpp stopped (exit code ${code})${detail ? `: ${detail.replace(/^\[\w+\s*\]\s*[\w.:]+\s*-\s*/, '')}` : ''}`));
+          // Newer builds log "[E] message --- file.cpp:123"; older ones "[ERROR] file.cpp:123 - message".
+          const clean = (l: string) => l.replace(/^\[\w+\s*\]\s*[\w.:]+\s*-\s+/, '').replace(/^\[\w+\]\s*/, '').replace(/\s+---\s+\S+:\d+$/, '');
+          const errors = tail.filter((l) => /\[(E|ERROR)\]/.test(l));
+          const detail = (errors.length ? errors : tail).slice(-2).map(clean).join(' · ');
+          reject(new Error(`stable-diffusion.cpp stopped (exit code ${code})${detail ? `: ${detail}` : ''}`));
         }
       });
     });

@@ -27,8 +27,12 @@ export interface ImageStatus {
   recommendedVariant: ImageRuntimeVariant;
   /** Image models found in the models folder. */
   denoisers: Array<{ path: string; name: string; sizeBytes: number }>;
+  /** Text encoders found in the models folder (Qwen3-VL GGUFs, of any fine-tune). */
+  encoders: Array<{ path: string; name: string; sizeBytes: number }>;
   /** The model in use (a path from `denoisers`). */
   model: string | null;
+  /** The text encoder in use (a path from `encoders`). */
+  encoder: string | null;
   files: ImageModelFile[];
   /** Generating works. */
   ready: boolean;

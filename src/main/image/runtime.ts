@@ -3,7 +3,7 @@
  * Qwen Image 2.1 needs — the model, its Qwen3-VL text encoder, the encoder's vision part (for edits) and the VAE.
  */
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import extractZip from 'extract-zip';
 import type { ImageFileRole, ImageModelFile, ImageRuntime, ImageRuntimeVariant, ImageStatus } from '@shared/types/image';
@@ -87,6 +87,52 @@ export function isImageModelFile(path: string): boolean {
   return IMAGE_FILES.some((f) => (f.role === 'denoiser' || f.role === 'vae') && f.match.test(name));
 }
 
+/** `general.architecture` as a GGUF key: its length (20, little-endian u64), then the name. */
+const ARCHITECTURE_KEY = Buffer.concat([Buffer.from([20, 0, 0, 0, 0, 0, 0, 0]), Buffer.from('general.architecture')]);
+const GGUF_STRING = 8;
+/** The architecture of the Qwen3-VL text encoders (Unsloth's, or any fine-tune of them). */
+const QWEN3_VL = 'qwen3vl';
+
+/**
+ * The `general.architecture` in a GGUF header ("qwen3vl" for a text encoder, "clip" for a vision part). Language and
+ * vision models carry one; stable-diffusion.cpp's picture models do not. Null when there is none or it is not GGUF.
+ */
+export function parseGgufArchitecture(header: Buffer): string | null {
+  if (header.subarray(0, 4).toString('latin1') !== 'GGUF') return null;
+  const at = header.indexOf(ARCHITECTURE_KEY);
+  if (at < 0) return null;
+  const type = at + ARCHITECTURE_KEY.length;
+  if (header.length < type + 12 || header.readUInt32LE(type) !== GGUF_STRING) return null;
+  const length = Number(header.readBigUInt64LE(type + 4));
+  const start = type + 12;
+  if (start + length > header.length) return null;
+  return header.toString('utf8', start, start + length);
+}
+
+const architectureCache = new Map<string, { stamp: string; arch: string | null }>();
+
+/** Reads the header of a GGUF file once per version (the start of the file is enough; the key comes first). */
+async function ggufArchitecture(path: string): Promise<string | null> {
+  if (!/\.gguf$/i.test(path)) return null;
+  const info = await stat(path).catch(() => null);
+  if (!info) return null;
+  const stamp = `${info.size}:${info.mtimeMs}`;
+  const cached = architectureCache.get(path);
+  if (cached?.stamp === stamp) return cached.arch;
+  const handle = await open(path, 'r').catch(() => null);
+  if (!handle) return null;
+  let arch: string | null = null;
+  try {
+    const header = Buffer.alloc(Math.min(info.size, 2 * 1024 * 1024));
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    arch = parseGgufArchitecture(header.subarray(0, bytesRead));
+  } finally {
+    await handle.close();
+  }
+  architectureCache.set(path, { stamp, arch });
+  return arch;
+}
+
 async function walk(dir: string, depth: number, out: string[]): Promise<void> {
   for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
     const full = join(dir, entry.name);
@@ -128,18 +174,28 @@ class ImageRuntimeService {
     return 'cpu';
   }
 
-  /** The files in place: the chosen model, and for the other roles the first match in the models folder. */
-  async files(): Promise<{ denoisers: ImageStatus['denoisers']; model: string | null; found: Partial<Record<ImageFileRole, string>> }> {
+  /**
+   * The files in place. Each role takes the file the user chose in settings when it is still there; otherwise the
+   * first candidate (the denoiser and encoder by name first, so the Unsloth files keep their old default).
+   */
+  async files(): Promise<{ denoisers: ImageStatus['denoisers']; encoders: ImageStatus['encoders']; model: string | null; encoder: string | null; found: Partial<Record<ImageFileRole, string>> }> {
     const all = await modelFiles();
     const denoiserSpec = IMAGE_FILES.find((f) => f.role === 'denoiser')!;
-    const denoisers = await Promise.all(
-      all.filter((p) => denoiserSpec.match.test(basename(p))).map(async (path) => ({ path, name: basename(path).replace(/\.(gguf|safetensors)$/i, ''), sizeBytes: await sizeOf(path) })),
-    );
-    const chosen = settings.get().imageModel;
-    const model = denoisers.find((d) => d.path === chosen)?.path ?? denoisers[0]?.path ?? null;
+    const encoderSpec = IMAGE_FILES[1];
+    const described = async (path: string) => ({ path, name: basename(path).replace(/\.(gguf|safetensors)$/i, ''), sizeBytes: await sizeOf(path) });
+    // A text encoder is a Qwen3-VL language model; a denoiser has no architecture at all. Anything else with a
+    // denoiser-like name (a vision part, a chat model fine-tuned on the same base) is not a picture model.
+    const denoiserPaths = await Promise.all(all.filter((p) => denoiserSpec.match.test(basename(p))).map(async (p) => ((await ggufArchitecture(p)) ? null : p)));
+    const encoderPaths = (
+      await Promise.all(all.map(async (p) => (encoderSpec.match.test(basename(p)) || (await ggufArchitecture(p)) === QWEN3_VL ? p : null)))
+    ).filter((p): p is string => !!p && !/mmproj/i.test(basename(p)));
+    const denoisers = await Promise.all(denoiserPaths.filter((p): p is string => !!p).map(described));
+    const encoders = await Promise.all(encoderPaths.map(described));
+
     const found: Partial<Record<ImageFileRole, string>> = {};
+    const model = denoisers.find((d) => d.path === settings.get().imageModel)?.path ?? denoisers[0]?.path ?? null;
     if (model) found.denoiser = model;
-    const encoder = all.find((p) => IMAGE_FILES[1].match.test(basename(p)));
+    const encoder = encoders.find((e) => e.path === settings.get().imageEncoder)?.path ?? encoders.find((e) => encoderSpec.match.test(basename(e.path)))?.path ?? encoders[0]?.path ?? null;
     if (encoder) {
       found.encoder = encoder;
       // The vision part belongs next to its encoder.
@@ -148,22 +204,22 @@ class ImageRuntimeService {
     }
     const vae = all.find((p) => IMAGE_FILES[3].match.test(basename(p)));
     if (vae) found.vae = vae;
-    return { denoisers, model, found };
+    return { denoisers, encoders, model, encoder, found };
   }
 
   async status(): Promise<ImageStatus> {
-    const [runtime, recommendedVariant, { denoisers, model, found }] = await Promise.all([this.runtime(), this.recommendedVariant(), this.files()]);
+    const [runtime, recommendedVariant, { denoisers, encoders, model, encoder, found }] = await Promise.all([this.runtime(), this.recommendedVariant(), this.files()]);
     const files: ImageModelFile[] = await Promise.all(
       IMAGE_FILES.map(async (f) => ({
         role: f.role,
-        label: f.role === 'denoiser' && found.denoiser ? basename(found.denoiser) : f.label,
+        label: f.role === 'denoiser' && found.denoiser ? basename(found.denoiser) : f.role === 'encoder' && found.encoder ? `Text encoder · ${basename(found.encoder)}` : f.label,
         path: found[f.role],
         sizeBytes: found[f.role] ? await sizeOf(found[f.role]!) : f.sizeBytes,
         editOnly: f.editOnly,
       })),
     );
     const ready = !!runtime && !!found.denoiser && !!found.encoder && !!found.vae;
-    return { runtime, recommendedVariant, denoisers, model, files, ready, canEdit: ready && !!found.vision };
+    return { runtime, recommendedVariant, denoisers, encoders, model, encoder, files, ready, canEdit: ready && !!found.vision };
   }
 
   /** The newest release that has every asset of this build. */

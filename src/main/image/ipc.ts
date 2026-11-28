@@ -34,6 +34,9 @@ export function registerImageHandlers(): void {
   handle('image:setModel', (path) => {
     settings.update({ imageModel: z.string().max(4096).parse(path) });
   });
+  handle('image:setEncoder', (path) => {
+    settings.update({ imageEncoder: z.string().max(4096).parse(path) });
+  });
 
   handle('image:bytes', async (attachmentId) => {
     const image = await attachmentImage(id.parse(attachmentId));

@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 process.env.CELLAR_HOME = join(tmpdir(), `cellar-image-home-${process.pid}`);
@@ -8,7 +8,8 @@ process.env.CELLAR_HOME = join(tmpdir(), `cellar-image-home-${process.pid}`);
 const { initPaths } = await import('../../src/main/system/paths');
 const { closeDatabase, openDatabase } = await import('../../src/main/db/client');
 const { buildPrompt, MARKS_NOTE, parseProgress, sizeFor, sizeForAspect } = await import('../../src/main/image/engine');
-const { isImageModelFile, IMAGE_FILES } = await import('../../src/main/image/runtime');
+const { isImageModelFile, IMAGE_FILES, imageRuntime, parseGgufArchitecture } = await import('../../src/main/image/runtime');
+const { settings } = await import('../../src/main/services/settings');
 const store = await import('../../src/main/image/store');
 
 describe('image sizes', () => {
@@ -73,6 +74,100 @@ describe('image model files', () => {
     expect(encoder.match.test('mmproj-Qwen3VL-8B-Instruct-F16.gguf')).toBe(false);
     expect(vision.match.test('mmproj-F16.gguf')).toBe(true);
     expect(vae.match.test('qwen_image_2.1_vae_bf16.safetensors')).toBe(true);
+  });
+});
+
+/** A GGUF header with the given string key/value pairs, as far as the architecture reader looks. */
+function ggufHeader(pairs: Array<[string, string]>): Buffer {
+  const str = (s: string) => {
+    const bytes = Buffer.from(s, 'utf8');
+    const len = Buffer.alloc(8);
+    len.writeBigUInt64LE(BigInt(bytes.length));
+    return Buffer.concat([len, bytes]);
+  };
+  const head = Buffer.alloc(24);
+  head.write('GGUF', 0, 'latin1');
+  head.writeUInt32LE(3, 4);
+  head.writeBigUInt64LE(0n, 8);
+  head.writeBigUInt64LE(BigInt(pairs.length), 16);
+  const kvs = pairs.map(([key, value]) => {
+    const type = Buffer.alloc(4);
+    type.writeUInt32LE(8);
+    return Buffer.concat([str(key), type, str(value)]);
+  });
+  return Buffer.concat([head, ...kvs]);
+}
+
+describe('GGUF architecture', () => {
+  it('reads general.architecture of a language or vision model', () => {
+    expect(parseGgufArchitecture(ggufHeader([['general.type', 'model'], ['general.architecture', 'qwen3vl']]))).toBe('qwen3vl');
+    expect(parseGgufArchitecture(ggufHeader([['general.architecture', 'clip']]))).toBe('clip');
+  });
+
+  it('finds nothing for a picture model, a file that is not GGUF, or a truncated header', () => {
+    expect(parseGgufArchitecture(ggufHeader([['general.name', 'Qwen-Image-2.1']]))).toBeNull();
+    expect(parseGgufArchitecture(Buffer.from('not a gguf file at all, general.architecture'))).toBeNull();
+    const cut = ggufHeader([['general.architecture', 'qwen3vl']]);
+    expect(parseGgufArchitecture(cut.subarray(0, cut.length - 3))).toBeNull();
+  });
+});
+
+describe('image model discovery', () => {
+  let models: string;
+  const put = async (rel: string, header: Buffer = Buffer.from('GGUF')) => {
+    const path = join(models, rel);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, header);
+    return path;
+  };
+  const turboFolder = 'AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF';
+  const turboEncoder = join(turboFolder, 'Qwen-Image-2.1-Turbo-Abliterated-Uncensored-AD-Q5_K.gguf');
+
+  beforeAll(async () => {
+    models = await mkdtemp(join(tmpdir(), 'cellar-image-models-'));
+    initPaths(models, models);
+    closeDatabase();
+    openDatabase(':memory:');
+    settings.update({ modelsDir: models, imageModel: '', imageEncoder: '' });
+    await put('unsloth/Qwen-Image-2.1-GGUF/qwen-image-2.1-Q5_K_S.gguf', ggufHeader([['general.name', 'Qwen-Image-2.1']]));
+    await put('unsloth/Qwen-Image-2.1-FP8/vae/qwen_image_2.1_vae_bf16.safetensors');
+    await put('unsloth/Qwen3-VL-8B-Instruct-GGUF/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf', ggufHeader([['general.architecture', 'qwen3vl']]));
+    await put('unsloth/Qwen3-VL-8B-Instruct-GGUF/mmproj-F16.gguf', ggufHeader([['general.architecture', 'clip']]));
+    // The uncensored download: a Qwen3-VL text encoder with its vision part, not a picture model.
+    await put(turboEncoder, ggufHeader([['general.architecture', 'qwen3vl']]));
+  });
+
+  afterAll(async () => {
+    settings.update({ imageEncoder: '' });
+    closeDatabase();
+    await rm(models, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  it('keeps language and vision models out of the picture models', async () => {
+    const { denoisers, encoders } = await imageRuntime.files();
+    expect(denoisers.map((d) => d.name)).toEqual(['qwen-image-2.1-Q5_K_S']);
+    expect(encoders.map((e) => e.name).sort()).toEqual(['Qwen-Image-2.1-Turbo-Abliterated-Uncensored-AD-Q5_K', 'Qwen3-VL-8B-Instruct-UD-Q4_K_XL']);
+  });
+
+  it('keeps the Unsloth encoder by default and uses the chosen one with its own vision part', async () => {
+    const before = await imageRuntime.files();
+    expect(before.encoder).toMatch(/Qwen3-VL-8B-Instruct-UD-Q4_K_XL\.gguf$/);
+    expect(before.found.vision).toMatch(/unsloth[\\/]Qwen3-VL-8B-Instruct-GGUF[\\/]mmproj-F16\.gguf$/);
+
+    settings.update({ imageEncoder: join(models, turboEncoder) });
+    const chosen = await imageRuntime.files();
+    expect(chosen.encoder).toBe(join(models, turboEncoder));
+    expect(chosen.found.vision).toBeUndefined();
+
+    await put(join(turboFolder, 'mmproj-Qwen-Image-2.1-Turbo-Abliterated-Uncensored-F16.gguf'), ggufHeader([['general.architecture', 'clip']]));
+    const withVision = await imageRuntime.files();
+    expect(withVision.found.vision).toMatch(/mmproj-Qwen-Image-2.1-Turbo-Abliterated-Uncensored-F16\.gguf$/);
+  });
+
+  it('falls back to the default encoder when the chosen file is gone', async () => {
+    settings.update({ imageEncoder: join(models, 'missing', 'gone.gguf') });
+    expect((await imageRuntime.files()).encoder).toMatch(/Qwen3-VL-8B-Instruct-UD-Q4_K_XL\.gguf$/);
+    settings.update({ imageEncoder: '' });
   });
 });
 

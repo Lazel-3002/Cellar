@@ -817,6 +817,15 @@ function GlobalImageSettings({ status, chatModels, promptModel, onPromptModel }:
           />
         </SettingBlock>
       )}
+      {status.encoders.length > 1 && (
+        <SettingBlock label="Text encoder" hint="Reads the prompt and the reference pictures. Edits use the vision part from the same folder.">
+          <Select
+            value={status.encoder ?? ''}
+            onChange={(v) => void invoke('image:setEncoder', v).then(() => queryClient.invalidateQueries({ queryKey: ['image-status'] }))}
+            options={status.encoders.map((e) => ({ value: e.path, label: `${e.name} · ${formatBytes(e.sizeBytes)}` }))}
+          />
+        </SettingBlock>
+      )}
       <div className="text-[11.5px] leading-snug text-muted-foreground">
         {status.runtime ? `stable-diffusion.cpp ${status.runtime.tag} (${status.runtime.variant})` : 'Engine not installed'}
         {status.model ? ` · ${status.model.split(/[\\/]/).pop()}` : ''}
