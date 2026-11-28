@@ -17,6 +17,7 @@ import { htmlToText } from '../agent/html';
 import { bus } from '../lib/events';
 import { logger } from '../lib/log';
 import { errorMessage, newId, sleep, throttle } from '../lib/util';
+import { denyAllPermissions } from '../system/permissions';
 import { saveDomainSession } from './sessions';
 
 const log = logger('browser');
@@ -204,7 +205,7 @@ class BrowserService {
     wc.on('will-redirect', (event, url) => {
       if (!/^https?:/i.test(url) && url !== BLANK) event.preventDefault();
     });
-    wc.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    denyAllPermissions(wc);
   }
 
   /** Attach the active tab to the window and put it where the panel asked, or detach it. */
