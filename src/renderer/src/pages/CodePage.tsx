@@ -17,6 +17,7 @@ import {
   FlaskConical,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
   FolderTree,
   GitBranch,
   GitCompareArrows,
@@ -85,7 +86,8 @@ const IDEAS: Array<{ icon: Icon; label: string; prompt: string; mode: CodeMode }
   { icon: FileText, label: 'Write CELLAR.md project memory', prompt: '/init', mode: 'code' },
 ];
 
-function RepoPicker({ repo, onChange }: { repo: string | null; onChange: (repo: string) => void }) {
+/** `repo` null: no folder picked, so sending makes a new one. */
+function RepoPicker({ repo, onChange }: { repo: string | null; onChange: (repo: string | null) => void }) {
   const { data: settings } = useSettings();
   const choose = async () => {
     const dir = await invoke('system:pickDirectory', 'Choose a repository or folder');
@@ -105,6 +107,11 @@ function RepoPicker({ repo, onChange }: { repo: string | null; onChange: (repo: 
         <MenuItem icon={<FolderOpen />} onSelect={() => void choose()}>
           Choose a folder…
         </MenuItem>
+        {repo && (
+          <MenuItem icon={<FolderPlus />} onSelect={() => onChange(null)} title="Cellar creates an empty folder for the files this session makes">
+            New folder for this session
+          </MenuItem>
+        )}
         {recent.length > 0 && (
           <>
             <MenuSeparator />
@@ -135,7 +142,8 @@ export function CodeHomePage() {
   const isGit = !!info.data?.isGit;
   const worktree = isGit && (worktreeChoice ?? settings?.codeUseWorktrees ?? true);
   const branch = baseBranch && info.data?.branches.includes(baseBranch) ? baseBranch : info.data?.branch;
-  const codeStart = repo && info.data ? { folder: info.data.path, worktree, baseBranch: worktree ? branch : undefined } : null;
+  // No folder picked starts in a new one. A picked folder that is still loading (or gone) blocks sending instead.
+  const codeStart = !repo ? { folder: null, worktree: false } : info.data ? { folder: info.data.path, worktree, baseBranch: worktree ? branch : undefined } : null;
 
   const onCommand = async (name: string) => {
     if (name === '/init') {
@@ -200,7 +208,7 @@ export function CodeHomePage() {
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> {errorText(info.error)}
             </span>
           ) : !repo ? (
-            'Pick the repository or folder the agent should work in.'
+            <span data-testid="code-new-folder-hint">No folder needed: when you send, Cellar creates a new, empty one named with the date in ~/.cellar/code/sessions. To work on existing code, choose a repository.</span>
           ) : info.data ? (
             <>
               {!info.data.isGit
@@ -400,7 +408,7 @@ function PlanReady({ conversationId }: { conversationId: string }) {
     if (!model) return toast.error('Pick a model first');
     try {
       await invoke('code:setMode', conversationId, 'code', autoAcceptEdits);
-      await invoke('chat:send', { conversationId, content: 'The plan looks good. Go ahead and implement it.', attachmentIds: [], model: model.ref, thinking: effectiveThinking(model.reasoningStyle, thinking) });
+      await invoke('chat:send', { conversationId, content: 'The plan looks good. Go ahead and implement it.', attachmentIds: [], model: model.ref, thinking: effectiveThinking(model, thinking) });
     } catch (err) {
       toast.error(errorText(err));
     }

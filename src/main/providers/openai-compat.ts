@@ -1,3 +1,4 @@
+import { effortValue } from '@shared/reasoning';
 import type { StreamEvent, ThinkingLevel } from '@shared/types/chat';
 import type { InferenceParams, ModelCapabilities, ModelEntry, ReasoningStyle } from '@shared/types/models';
 import { fetchWithTimeout } from '../lib/util';
@@ -22,6 +23,8 @@ export function toOpenAIMessages(messages: ProviderMessage[], flavor: OpenAIFlav
         ...(flavor === 'llamacpp' && m.reasoning ? { reasoning_content: m.reasoning } : {}),
       };
     }
+    // A reply without calls carries thinking only for templates that keep it (preserve_thinking).
+    if (m.role === 'assistant' && m.reasoning && flavor === 'llamacpp') return { role: m.role, content: m.content, reasoning_content: m.reasoning };
     if (m.role !== 'user' || !m.images?.length) return { role: m.role, content: m.content };
     return {
       role: m.role,
@@ -76,23 +79,35 @@ export function samplingBody(p: InferenceParams, flavor: OpenAIFlavor): Record<s
   return body;
 }
 
-/** Map Cellar's thinking level onto the knobs a chat template understands. */
-export function thinkingBody(style: ReasoningStyle, level: ThinkingLevel, flavor: OpenAIFlavor): Record<string, unknown> {
+/**
+ * Map Cellar's thinking level onto the knobs a chat template understands. `accepted` lists the only
+ * reasoning_effort values the template takes, when it refuses others.
+ */
+export function thinkingBody(style: ReasoningStyle, level: ThinkingLevel, flavor: OpenAIFlavor, accepted?: readonly string[]): Record<string, unknown> {
   if (style === 'toggle') {
     return { chat_template_kwargs: { enable_thinking: level !== 'off' } };
   }
-  if (style === 'effort-off') {
-    // Strata: off is enable_thinking=false; the other levels are reasoning_effort ("on" means medium).
-    if (level === 'off') return { chat_template_kwargs: { enable_thinking: false } };
-    return { reasoning_effort: level === 'on' ? 'medium' : level };
+  if (style !== 'effort' && style !== 'effort-off') return {};
+  // 'effort-off' stops thinking with enable_thinking=false; a model without that switch gets its lowest effort.
+  if (style === 'effort-off' && level === 'off') return { chat_template_kwargs: { enable_thinking: false } };
+  const effort = effortValue(level === 'off' ? 'low' : level === 'on' ? 'medium' : level, accepted);
+  if (flavor === 'llamacpp') {
+    // Thinking is said to be on as well, so a server started with it off still follows the level picked.
+    return { reasoning_effort: effort, chat_template_kwargs: { ...(style === 'effort-off' ? { enable_thinking: true } : {}), reasoning_effort: effort } };
   }
-  if (style === 'effort') {
-    const effort = level === 'off' ? 'low' : level === 'on' ? 'medium' : level;
-    return flavor === 'llamacpp' || flavor === 'unsloth'
-      ? { reasoning_effort: effort, chat_template_kwargs: { reasoning_effort: effort } }
-      : { reasoning_effort: effort };
-  }
-  return {};
+  // Other servers with an off switch (Strata) take the top-level field alone.
+  return flavor === 'unsloth' && style === 'effort'
+    ? { reasoning_effort: effort, chat_template_kwargs: { reasoning_effort: effort } }
+    : { reasoning_effort: effort };
+}
+
+/**
+ * Adds `preserve_thinking`, so a template that has it (Qwen 3.5/3.6) renders earlier replies' thinking
+ * too. Without it each new message changes the previous reply inside the prompt, and a hybrid model
+ * such as Qwen 3.5 MoE cannot cut its cache there: llama-server reads much of the chat again.
+ */
+export function withPreservedThinking(body: Record<string, unknown>): Record<string, unknown> {
+  return { ...body, chat_template_kwargs: { ...(body.chat_template_kwargs as Record<string, unknown> | undefined), preserve_thinking: true } };
 }
 
 export interface StreamChatOptions {
@@ -203,13 +218,30 @@ export async function fetchEmbeddings(opts: { baseUrl: string; apiKey?: string; 
 }
 
 export interface OpenAIModelList {
-  data?: Array<{ id: string; owned_by?: string; meta?: Record<string, unknown>; max_model_len?: number; context_length?: number }>;
+  data?: Array<{
+    id: string;
+    owned_by?: string;
+    meta?: Record<string, unknown>;
+    max_model_len?: number;
+    context_length?: number;
+    architecture?: { input_modalities?: string[] };
+  }>;
 }
 
 export async function fetchOpenAIModels(baseUrl: string, apiKey?: string, timeoutMs = 2500): Promise<OpenAIModelList> {
   const res = await fetchWithTimeout(`${trimBaseUrl(baseUrl)}/v1/models`, { headers: authHeaders(apiKey), timeoutMs });
   if (!res.ok) throw new ProviderHttpError(res.status, await readErrorBody(res));
   return (await res.json()) as OpenAIModelList;
+}
+
+/** Whether the server is Strata or PolyStrata, which say so on /health. False for any other answer, or none. */
+export async function isStrataServer(baseUrl: string, apiKey?: string, timeoutMs = 1500): Promise<boolean> {
+  try {
+    const res = await fetchWithTimeout(`${trimBaseUrl(baseUrl)}/health`, { headers: authHeaders(apiKey), timeoutMs });
+    return res.ok && ((await res.json()) as { service?: string }).service === 'strata';
+  } catch {
+    return false;
+  }
 }
 
 /** Best-effort capability guess for servers that only expose model ids. */

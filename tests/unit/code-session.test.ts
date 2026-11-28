@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentPart, ToolPart } from '../../src/shared/types/agent';
 import type { CodeSessionInfo } from '../../src/shared/types/code';
@@ -21,6 +21,9 @@ const { buildCodePrompt } = await import('../../src/main/code/prompt');
 const { codeToolsFor, findTool, ALL_TOOLS } = await import('../../src/main/agent/tools');
 const { readManifest } = await import('../../src/main/code/snapshots');
 const { codePermissionMode } = await import('../../src/shared/code-commands');
+const { prepareCodeSession } = await import('../../src/main/code/session');
+const { snapshotChangeSet } = await import('../../src/main/code/changes-files');
+const { createDatedFolder } = await import('../../src/main/system/dated-folder');
 type ChatRequest = import('../../src/main/providers/types').ChatRequest;
 type Provider = import('../../src/main/providers/types').Provider;
 
@@ -185,9 +188,26 @@ describe('code prompt and tools', () => {
 
   it('offers code tools per mode', () => {
     const names = (mode: 'ask' | 'plan' | 'code', auto = false) => codeToolsFor(mode, codePermissionMode(mode, auto), { coworkWebAccess: false }).map((t) => t.name);
-    expect(names('code')).toEqual(['list_dir', 'read_file', 'glob', 'grep', 'todo_write', 'write_file', 'edit_file', 'run_command', 'get_diagnostics']);
-    expect(names('plan')).toEqual(['list_dir', 'read_file', 'glob', 'grep', 'todo_write', 'get_diagnostics']);
-    expect(names('ask')).toEqual(['list_dir', 'read_file', 'glob', 'grep', 'get_diagnostics']);
+    expect(names('code')).toEqual([
+      'list_dir',
+      'read_file',
+      'view_image',
+      'glob',
+      'grep',
+      'todo_write',
+      'ask_user',
+      'write_file',
+      'edit_file',
+      'multi_edit',
+      'move_file',
+      'delete_file',
+      'run_command',
+      'get_diagnostics',
+      'run_background',
+      'read_background',
+    ]);
+    expect(names('plan')).toEqual(['list_dir', 'read_file', 'view_image', 'glob', 'grep', 'todo_write', 'ask_user', 'get_diagnostics']);
+    expect(names('ask')).toEqual(['list_dir', 'read_file', 'view_image', 'glob', 'grep', 'ask_user', 'get_diagnostics']);
     expect(codeToolsFor('code', 'ask', { coworkWebAccess: true }).map((t) => t.name)).toContain('web_fetch');
   });
 
@@ -274,6 +294,77 @@ describe('Code sessions', () => {
     // Outside git, the original is kept for the Changes panel.
     const manifest = await readManifest(first.conversationId);
     expect(manifest['notes.txt']).toMatchObject({ existed: true });
+  });
+
+  it('makes a new dated folder when no folder is picked, and keeps using it', async () => {
+    const sessions = join(process.env.CELLAR_HOME!, 'code', 'sessions');
+    const folders = () => readdir(sessions).catch(() => [] as string[]);
+    const before = await folders();
+    settings.update({ recentRepos: ['C:\\picked-before'], codeUseWorktrees: true });
+    const skip = { folder: null, mode: 'code' as const, autoAcceptEdits: true, worktree: false };
+
+    // A message that never starts a session leaves nothing behind.
+    await expect(chat.send({ content: '   ', attachmentIds: [], model: entry.ref, thinking: 'off', code: skip })).rejects.toThrow('Type a message first.');
+    await expect(chat.send({ content: 'Hi', incognito: true, attachmentIds: [], model: entry.ref, thinking: 'off', code: skip })).rejects.toThrow('incognito');
+    expect(await folders()).toEqual(before);
+
+    fake.script = (req) => (toolTurns(req) === 0 ? [call('write_file', { path: 'hello.js', content: 'console.log(1);\n' })] : [{ type: 'text', delta: 'Made hello.js.' }]);
+    const first = await chat.send({ content: 'Make a script', attachmentIds: [], model: entry.ref, thinking: 'off', code: skip });
+    expect((await finished(first.conversationId, first.assistantMessageId)).status).toBe('complete');
+
+    const task = chat.getConversation(first.conversationId).conversation.task!;
+    const name = basename(task.workDir);
+    expect(name).toMatch(new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${first.conversationId.slice(0, 8)}$`));
+    expect(task.workDir).toBe(join(sessions, name));
+    expect(task.folder).toBeNull();
+    expect(task.code).toMatchObject({ repoRoot: task.workDir, repoName: name, isGit: false, worktree: false });
+    expect(task.code?.branch).toBeUndefined();
+    // No `git init`: the folder holds only what the session made, and Changes works from snapshots.
+    expect(await readdir(task.workDir)).toEqual(['hello.js']);
+    const changes = await snapshotChangeSet(first.conversationId, task.workDir);
+    expect(changes).toMatchObject({ source: 'snapshots', files: [{ path: 'hello.js', status: 'added' }] });
+    expect(String(fake.requests[0].messages[0].content)).toContain('The user did not choose a folder');
+    // The new folder is not a "recent repository", and the worktree preference is left alone.
+    expect(settings.get().recentRepos).toEqual(['C:\\picked-before']);
+    expect(settings.get().codeUseWorktrees).toBe(true);
+
+    fake.script = () => [{ type: 'text', delta: 'Still here.' }];
+    const followUp = await chat.send({ conversationId: first.conversationId, content: 'Thanks', attachmentIds: [], model: entry.ref, thinking: 'off' });
+    await finished(first.conversationId, followUp.assistantMessageId);
+    expect(chat.getConversation(first.conversationId).conversation.task!.workDir).toBe(task.workDir);
+
+    const second = await chat.send({ content: 'Another one', attachmentIds: [], model: entry.ref, thinking: 'off', code: skip });
+    await finished(second.conversationId, second.assistantMessageId);
+    expect(chat.getConversation(second.conversationId).conversation.task!.workDir).not.toBe(task.workDir);
+    expect((await folders()).length).toBe(before.length + 2);
+  });
+
+  it('treats a new folder as plain even when Cellar home sits inside a git repository', async () => {
+    const repo = await makeRepo('cellar-code-nested-');
+    cleanup.push(repo);
+    const home = process.env.CELLAR_HOME!;
+    process.env.CELLAR_HOME = join(repo, '.cellar');
+    try {
+      initPaths(userData, userData);
+      const task = await prepareCodeSession('abcdef12-0000-0000-0000-000000000000', { folder: null, mode: 'code', autoAcceptEdits: false, worktree: true }, 'Start something');
+      expect(task.workDir.startsWith(join(repo, '.cellar', 'code', 'sessions'))).toBe(true);
+      expect(task.code).toMatchObject({ repoRoot: task.workDir, isGit: false, worktree: false });
+      expect(await git.localBranches(repo)).toEqual(['main']);
+    } finally {
+      process.env.CELLAR_HOME = home;
+      initPaths(userData, userData);
+    }
+  });
+
+  it('never reuses a dated folder that is already there', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'cellar-dated-'));
+    cleanup.push(parent);
+    const first = await createDatedFolder(parent, '4285ec49-aaaa');
+    await writeFile(join(first, 'keep.txt'), 'mine\n');
+    const second = await createDatedFolder(parent, '4285ec49-bbbb');
+    expect(second).toBe(`${first}-2`);
+    expect(await readdir(second)).toEqual([]);
+    expect(await readFile(join(first, 'keep.txt'), 'utf8')).toBe('mine\n');
   });
 
   it('streams command output while it runs', async () => {

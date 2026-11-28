@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentPart, ToolPart } from '../../src/shared/types/agent';
 import type { StreamEvent } from '../../src/shared/types/chat';
 import type { ModelEntry } from '../../src/shared/types/models';
@@ -122,7 +122,7 @@ afterAll(async () => {
 beforeEach(() => {
   fake.requests = [];
   currentEntry = entry();
-  settings.update({ coworkMaxSteps: 40, coworkWebAccess: true });
+  settings.update({ coworkMaxSteps: 40, coworkWebAccess: true, autoCompact: true, autoCompactThreshold: 80 });
 });
 
 describe('TaskRunner', () => {
@@ -195,6 +195,83 @@ describe('TaskRunner', () => {
     chat.setTaskPermissionMode(conversationId, 'plan');
     expect(chat.getConversation(conversationId).conversation.task?.permissionMode).toBe('plan');
     expect(settings.get().coworkPermissionMode).toBe('ask');
+  });
+
+  it.runIf(process.platform === 'win32')('runs "decision model only" without asking the chat model', async () => {
+    const { computer } = await import('../../src/main/computer/controller');
+    const { decisionServer } = await import('../../src/main/computer/decision-server');
+    const session = { display: null };
+    const spies = [
+      vi.spyOn(computer, 'begin').mockResolvedValue(session as never),
+      vi.spyOn(computer, 'checkIn').mockResolvedValue(false),
+      vi.spyOn(computer, 'status').mockImplementation(() => undefined),
+      vi.spyOn(computer, 'survey').mockResolvedValue({ title: 'Settings', elements: [], texts: [], blocked: null }),
+      vi.spyOn(computer, 'look').mockResolvedValue({ text: 'a screen', image: null }),
+      vi.spyOn(computer, 'end').mockImplementation(() => undefined),
+      vi.spyOn(decisionServer, 'ask').mockResolvedValue({ action: { type: 'choice', probabilities: { stuck: 0.9 } }, done: { type: 'noul', noul: 0.97 } }),
+    ];
+    settings.update({ computerUse: true, computerDecisionMode: 'decision', computerDecisionModel: 'kev', approvalMode: 'bypass', autoTitle: true });
+    try {
+      fake.requests = [];
+      const started = await startTask('open the Sound page', 'ask');
+      const done = await finished(started.conversationId, started.assistantMessageId);
+      expect(fake.requests).toHaveLength(0);
+      expect(tools(done.parts).map((p) => [p.name, p.status])).toEqual([['computer_auto', 'done']]);
+      expect(done.content).toContain('goal is reached');
+      expect(done.content).not.toContain('a screen');
+    } finally {
+      settings.update({ computerUse: false, computerDecisionMode: 'llm', computerDecisionModel: null, approvalMode: 'manual', autoTitle: false });
+      spies.forEach((s) => s.mockRestore());
+    }
+  });
+
+  const isReviewer = (req: ChatRequest) => String(req.messages[0]?.content).includes('safety reviewer');
+
+  it('lets the model reviewer allow or deny a call in Auto mode', async () => {
+    fake.script = (req) => {
+      if (isReviewer(req)) return [{ type: 'text', delta: String(req.messages[1]?.content).includes('allowed.txt') ? 'ALLOW\nHarmless.' : 'DENY\nNot that one.' }];
+      const n = toolTurns(req);
+      if (n === 0) return [call('write_file', { path: 'allowed.txt', content: 'yes' })];
+      if (n === 1) return [call('write_file', { path: 'refused.txt', content: 'no' })];
+      return [{ type: 'text', delta: 'Finished.' }];
+    };
+    settings.update({ approvalMode: 'auto' });
+    try {
+      const { conversationId, assistantMessageId } = await startTask('Write two files', 'ask');
+      const done = await finished(conversationId, assistantMessageId);
+      expect(fake.requests.filter(isReviewer)).toHaveLength(2);
+      expect(tools(done.parts).map((t) => t.status)).toEqual(['done', 'denied']);
+      expect(tools(done.parts)[1].feedback).toBe('Not that one.');
+      expect(await readFile(join(root, 'allowed.txt'), 'utf8')).toBe('yes');
+      expect(existsSync(join(root, 'refused.txt'))).toBe(false);
+    } finally {
+      settings.update({ approvalMode: 'manual' });
+    }
+  });
+
+  it.runIf(process.platform === 'win32')('asks the user, not the reviewer, before a risky computer action in Auto mode', async () => {
+    const { computer } = await import('../../src/main/computer/controller');
+    // Nothing here may reach the real desktop, whoever says yes.
+    const begin = vi.spyOn(computer, 'begin').mockRejectedValue(new Error('no desktop in tests'));
+    fake.script = (req) => {
+      if (isReviewer(req)) return [{ type: 'text', delta: 'ALLOW\nHarmless.' }];
+      return toolTurns(req) === 0 ? [call('computer_key', { keys: 'alt+f4' })] : [{ type: 'text', delta: 'Left it open.' }];
+    };
+    settings.update({ computerUse: true, approvalMode: 'auto' });
+    try {
+      const { conversationId, assistantMessageId } = await startTask('Close that window', 'ask');
+      const pending = await waitFor(() => tools(message(conversationId, assistantMessageId).parts).find((t) => t.status === 'awaiting-approval'));
+      expect(pending.approval).toMatchObject({ kind: 'action', title: 'Cellar wants to press alt+f4' });
+      expect(fake.requests.filter(isReviewer)).toHaveLength(0);
+      chat.approve(assistantMessageId, pending.id, { action: 'deny' });
+      const done = await finished(conversationId, assistantMessageId);
+      expect(tools(done.parts)[0].status).toBe('denied');
+      expect(begin).not.toHaveBeenCalled();
+    } finally {
+      chat.stopAll();
+      settings.update({ computerUse: false, approvalMode: 'manual' });
+      begin.mockRestore();
+    }
   });
 
   it('keeps plan mode read-only', async () => {
@@ -288,9 +365,109 @@ describe('TaskRunner', () => {
     expect(done.status).toBe('complete');
     const compaction = done.parts?.find((p) => p.type === 'compaction');
     expect(compaction).toMatchObject({ summary: expect.stringContaining('b.txt') });
+    const sizes = compaction as { tokensBefore?: number; tokensAfter?: number };
+    expect(sizes.tokensBefore).toBeGreaterThan(sizes.tokensAfter!);
     const last = fake.requests.at(-1)!;
     expect(last.messages[1].content).toContain('<context_summary>');
     expect(last.messages.filter((m) => m.role === 'tool')).toHaveLength(0);
+  });
+
+  describe('auto-compact', () => {
+    const bigFiles = async () => {
+      for (const name of ['a', 'b', 'c']) await writeFile(join(root, `${name}.txt`), Array.from({ length: 500 }, (_, i) => `${name.repeat(64)} ${i}`).join('\n'));
+    };
+    const readsThenAnswers = (req: ChatRequest): StreamEvent[] => {
+      if (req.messages[0].content === COMPACTION_SYSTEM) return [{ type: 'text', delta: 'Read a.txt, b.txt and c.txt; filler.' }];
+      if (req.messages.some((m) => m.content.includes('<context_summary>'))) return [{ type: 'text', delta: 'All three files are filler.' }];
+      const n = toolTurns(req);
+      return n < 3 ? [call('read_file', { path: `${'abc'[n]}.txt` })] : [{ type: 'text', delta: 'All three files are filler.' }];
+    };
+    const compactions = (parts: AgentPart[] | undefined) => (parts ?? []).filter((p) => p.type === 'compaction');
+
+    it('summarizes at the threshold, well before the window is full', async () => {
+      currentEntry = entry({ contextLength: 32768, loadedContextLength: 32768 });
+      await bigFiles();
+      settings.update({ autoCompact: true, autoCompactThreshold: 40 });
+      fake.script = readsThenAnswers;
+      const { conversationId, assistantMessageId } = await startTask('Read the three files', 'ask');
+      const done = await finished(conversationId, assistantMessageId);
+      expect(done.status).toBe('complete');
+      expect(compactions(done.parts).length).toBeGreaterThan(0);
+    });
+
+    it('leaves the history alone until it no longer fits when switched off', async () => {
+      currentEntry = entry({ contextLength: 32768, loadedContextLength: 32768 });
+      await bigFiles();
+      settings.update({ autoCompact: false });
+      fake.script = readsThenAnswers;
+      const { conversationId, assistantMessageId } = await startTask('Read the three files', 'ask');
+      const done = await finished(conversationId, assistantMessageId);
+      expect(done.status).toBe('complete');
+      expect(compactions(done.parts)).toHaveLength(0);
+    });
+
+    it('sends the request again when the server says it was too big', async () => {
+      currentEntry = entry({ contextLength: 32768, loadedContextLength: 32768 });
+      await bigFiles();
+      settings.update({ autoCompact: false });
+      let refused = 0;
+      fake.script = (req) => {
+        if (req.messages[0].content === COMPACTION_SYSTEM) return [{ type: 'text', delta: 'Read a.txt and b.txt.' }];
+        if (req.messages.some((m) => m.content.includes('<context_summary>'))) return [{ type: 'text', delta: 'Finished after compacting.' }];
+        const n = toolTurns(req);
+        if (n < 2) return [call('read_file', { path: `${'ab'[n]}.txt` })];
+        if (refused++ === 0) return [{ type: 'error', message: 'request (33000 tokens) exceeds the available context size (32768 tokens), try increasing it' }];
+        return [{ type: 'text', delta: 'Finished after compacting.' }];
+      };
+      const { conversationId, assistantMessageId } = await startTask('Read two files', 'ask');
+      const done = await finished(conversationId, assistantMessageId);
+      expect(done.status).toBe('complete');
+      expect(done.error).toBeUndefined();
+      expect(done.content).toBe('Finished after compacting.');
+      expect(refused).toBe(1);
+      expect(compactions(done.parts).length).toBeGreaterThan(0);
+    });
+
+    it('records how much a compaction saved, and /context shows the smaller size afterwards', async () => {
+      currentEntry = entry({ contextLength: 32768, loadedContextLength: 32768 });
+      await bigFiles();
+      settings.update({ autoCompact: false });
+      fake.script = (req) => {
+        if (req.messages[0].content === COMPACTION_SYSTEM) return [{ type: 'text', delta: 'Read a.txt: it only repeats letters.' }];
+        return toolTurns(req) < 1
+          ? [call('read_file', { path: 'a.txt' })]
+          : [{ type: 'usage', promptTokens: 11_000, completionTokens: 50 }, { type: 'text', delta: 'It only repeats letters.' }];
+      };
+      const { conversationId, assistantMessageId } = await startTask('Read a.txt', 'ask');
+      const done = await finished(conversationId, assistantMessageId);
+      expect(done.stats?.context).toMatchObject({ system: expect.any(Number), tools: expect.any(Number), history: expect.any(Number) });
+
+      const before = (await chat.contextInfo(conversationId))!;
+      expect(before.estimatedTokens).toBe(11_050);
+      // The instructions and tool definitions are a real share, not the whole of "System".
+      expect(before.tools.tokens).toBeGreaterThan(0);
+      expect(before.systemPrompt.tokens + before.tools.tokens).toBeLessThan(before.estimatedTokens);
+
+      const result = await chat.compact(conversationId);
+      expect(result.tokensBefore).toBe(11_050);
+      expect(result.tokensAfter).toBeLessThan(result.tokensBefore);
+      const note = compactions(chat.getConversation(conversationId).messages.find((m) => m.id === assistantMessageId)?.parts).at(-1);
+      expect(note).toMatchObject({ wholeTurn: true, tokensBefore: 11_050, tokensAfter: result.tokensAfter });
+
+      const after = (await chat.contextInfo(conversationId))!;
+      expect(after.estimatedTokens).toBe(result.tokensAfter);
+      expect(after.estimatedTokens).toBeLessThan(before.estimatedTokens);
+      expect(after.freeTokens).toBeGreaterThan(before.freeTokens);
+    });
+
+    it('does not retry errors that are not about the context size', async () => {
+      settings.update({ autoCompact: true });
+      fake.script = () => [{ type: 'error', message: 'connect ECONNREFUSED 127.0.0.1:8080' }];
+      const { conversationId, assistantMessageId } = await startTask('Anything', 'ask');
+      const failed = await finished(conversationId, assistantMessageId);
+      expect(failed.status).toBe('error');
+      expect(fake.requests).toHaveLength(1);
+    });
   });
 
   it('creates a scratch folder when the user skips choosing one, and continues in follow-ups', async () => {
@@ -307,6 +484,86 @@ describe('TaskRunner', () => {
     expect(reply.content).toBe('Done.');
     const history = fake.requests.at(-1)!.messages.map((m) => m.role);
     expect(history).toEqual(['system', 'user', 'assistant', 'tool', 'assistant', 'user']);
+  });
+
+  describe('kept thinking (preserve_thinking templates)', () => {
+    const preserving = (contextLength: number) =>
+      entry({ contextLength, loadedContextLength: contextLength, capabilities: { vision: false, tools: true, reasoning: true, embedding: false, preserveThinking: true }, reasoningStyle: 'toggle' });
+    /** Every turn: think, read a file, think, answer. */
+    const thinks = (size: number) => (req: ChatRequest): StreamEvent[] => {
+      if (req.messages[0].content === COMPACTION_SYSTEM) return [{ type: 'text', delta: 'Earlier turns read notes.md.' }];
+      const turn = req.messages.filter((m) => m.role === 'user').length;
+      return req.messages.at(-1)!.role === 'tool'
+        ? [{ type: 'reasoning', delta: `answer ${turn} ` }, { type: 'text', delta: `Answer ${turn}.` }]
+        : [{ type: 'reasoning', delta: `plan ${turn} ${'x'.repeat(size)}` }, call('read_file', { path: 'notes.md' }, `read${turn}`)];
+    };
+    const sent = (req: ChatRequest) => req.messages.map((m) => ({ role: m.role, content: m.content, reasoning: m.reasoning, toolCalls: m.toolCalls }));
+    const plans = (req: ChatRequest) => req.messages.flatMap((m) => m.reasoning?.match(/^plan \d+/) ?? []);
+
+    async function turns(count: number) {
+      await writeFile(join(root, 'notes.md'), '- milk\n');
+      const first = await startTask('Question 1', 'auto-edits');
+      await finished(first.conversationId, first.assistantMessageId);
+      const ids = [first.assistantMessageId];
+      for (let n = 2; n <= count; n++) {
+        const next = await chat.send({ conversationId: first.conversationId, content: `Question ${n}`, attachmentIds: [], model: currentEntry.ref, thinking: 'on' });
+        await finished(first.conversationId, next.assistantMessageId);
+        ids.push(next.assistantMessageId);
+      }
+      return { conversationId: first.conversationId, ids };
+    }
+
+    it('starts each request with exactly what the one before sent', async () => {
+      currentEntry = preserving(32768);
+      fake.script = thinks(50);
+      await turns(3);
+      expect(fake.requests).toHaveLength(6);
+      for (let i = 1; i < fake.requests.length; i++) {
+        const before = sent(fake.requests[i - 1]);
+        expect(sent(fake.requests[i]).slice(0, before.length)).toEqual(before);
+      }
+      // The previous turn's final answer comes back with its thinking.
+      expect(fake.requests[2].messages.find((m) => m.content === 'Answer 1.')?.reasoning).toBe('answer 1 ');
+    });
+
+    it('sends it again in a plain chat too, without tools', async () => {
+      currentEntry = { ...preserving(32768), capabilities: { vision: false, tools: false, reasoning: true, embedding: false, preserveThinking: true } };
+      fake.script = () => [{ type: 'reasoning', delta: 'Say hello.' }, { type: 'text', delta: 'Hello.' }];
+      const first = await chat.send({ content: 'Hi', attachmentIds: [], model: currentEntry.ref, thinking: 'on' });
+      const reply = await finished(first.conversationId, first.assistantMessageId);
+      expect(reply.stats).toMatchObject({ keepsThinking: true, context: { countsThinking: true } });
+      const next = await chat.send({ conversationId: first.conversationId, content: 'Again', attachmentIds: [], model: currentEntry.ref, thinking: 'on' });
+      await finished(first.conversationId, next.assistantMessageId);
+      const request = fake.requests.findLast((r) => r.messages.at(-1)?.content === 'Again')!;
+      expect(request.messages.find((m) => m.role === 'assistant')).toEqual({ role: 'assistant', content: 'Hello.', reasoning: 'Say hello.' });
+    });
+
+    it('drops it between turns for other templates', async () => {
+      currentEntry = entry({ capabilities: { vision: false, tools: true, reasoning: true, embedding: false } });
+      fake.script = thinks(50);
+      await turns(2);
+      expect(plans(fake.requests.at(-1)!)).toEqual(['plan 2']);
+    });
+
+    it('clears old thinking all at once when room runs out, then keeps the new', async () => {
+      // About 3,300 tokens of thinking a turn in a 24K window: it fills up after a few turns.
+      currentEntry = preserving(24_576);
+      fake.script = thinks(12_000);
+      const { conversationId, ids } = await turns(6);
+      const replies = ids.map((id) => message(conversationId, id));
+      const cleared = replies.filter((m) => m.stats?.thinkingFrom);
+      expect(cleared.length).toBeGreaterThan(0);
+      expect(cleared.length).toBeLessThan(replies.length - 1);
+      // Clearing came before any summary or shortening.
+      expect(replies.flatMap((m) => m.parts ?? []).filter((p) => p.type === 'compaction')).toHaveLength(0);
+      const clearedAt = ids.indexOf(cleared[0].id) + 1;
+      const atClearing = fake.requests.find((r) => r.messages.filter((m) => m.role === 'user').length === clearedAt && plans(r).length <= 1)!;
+      expect(plans(atClearing)).not.toContain('plan 1');
+      // The next turn keeps the thinking from the reply that cleared it onwards.
+      const following = fake.requests.find((r) => r.messages.filter((m) => m.role === 'user').length === clearedAt + 1)!;
+      expect(plans(following)).toContain(`plan ${clearedAt}`);
+      expect(plans(following)).not.toContain('plan 1');
+    });
   });
 
   it('keeps a snapshot of every file it changes, so each change can be undone', async () => {

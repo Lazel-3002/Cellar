@@ -18,6 +18,12 @@ export interface HistoryOptions {
   hardResultLimit?: number;
   /** Computer use: most looks at the screen kept whole (fewer for a small context window). */
   freshScreens?: number;
+  /**
+   * Set for templates with `preserve_thinking`: replies from this index of the branch on keep their
+   * thinking, so the next request starts with the same text and the server reuses its cache. Left out,
+   * only the latest reply keeps it.
+   */
+  thinkingFrom?: number;
 }
 
 interface Round {
@@ -30,7 +36,8 @@ interface Round {
 export function groupRounds(parts: AgentPart[], fromRound = 0): Round[] {
   const rounds = new Map<number, Round>();
   for (const part of parts) {
-    if (part.type === 'compaction' || part.round < fromRound) continue;
+    // Compaction notes and memory notices are for the user; neither goes back to the model.
+    if (part.type === 'compaction' || part.type === 'memory' || part.round < fromRound) continue;
     let round = rounds.get(part.round);
     if (!round) {
       round = { index: part.round, text: '', reasoning: '', calls: [] };
@@ -72,7 +79,13 @@ export function freshScreens(branch: Message[], max = FRESH_SCREENS): Set<string
 
 const staleScreen = (call: ToolPart, fresh: Set<string>) => call.category === 'computer' && !fresh.has(call.id);
 
-/** Images a tool call's result carried, as base64 (only when the model can see images). */
+/**
+ * Most APIs only take images in a user message, so a tool's screenshot arrives as one. The caption
+ * says whose it is: without that, small models answer it as something the user sent them.
+ */
+const imageCaption = (tool: string, count: number) => `Image${count > 1 ? 's' : ''} returned by ${tool} (part of that tool result, not sent by the user):`;
+
+/** Images a tool call's result carried,as base64 (only when the model can see images). */
 async function callImages(call: ToolPart, vision: boolean, fresh: Set<string>): Promise<NonNullable<ProviderMessage['images']>> {
   if (!vision || !call.resultImages?.length || staleScreen(call, fresh)) return [];
   const loaded = await Promise.all(call.resultImages.map((id) => attachmentImage(id)));
@@ -83,6 +96,8 @@ async function roundsToMessages(rounds: Round[], options: HistoryOptions, keepRe
   const out: ProviderMessage[] = [];
   for (const [i, round] of rounds.entries()) {
     const recent = recentFull && i >= rounds.length - RECENT_ROUNDS_IN_FULL;
+    // Replies without native calls send their thinking only to templates that keep it.
+    const preserved = options.thinkingFrom !== undefined && keepReasoning && round.reasoning ? { reasoning: round.reasoning } : {};
     const result = (call: ToolPart) => {
       let text = resultForModel(call);
       if (staleScreen(call, fresh) && text.includes(SCREEN_MARKER)) text = `${text.slice(0, text.indexOf(SCREEN_MARKER))}
@@ -102,18 +117,18 @@ async function roundsToMessages(rounds: Round[], options: HistoryOptions, keepRe
         for (const call of round.calls) {
           out.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: result(call) });
           const images = await callImages(call, options.vision, fresh);
-          if (images.length) out.push({ role: 'user', content: `Image${images.length > 1 ? 's' : ''} returned by ${call.name}:`, images });
+          if (images.length) out.push({ role: 'user', content: imageCaption(call.name, images.length), images });
         }
       } else if (round.text.trim()) {
-        out.push({ role: 'assistant', content: round.text.trim() });
+        out.push({ role: 'assistant', content: round.text.trim(), ...preserved });
       }
     } else {
       const content = [round.text.trim(), ...round.calls.map((c) => renderTextToolCall(c.name, c.args ?? {}))].filter(Boolean).join('\n\n');
-      if (content) out.push({ role: 'assistant', content });
+      if (content) out.push({ role: 'assistant', content, ...preserved });
       if (round.calls.length) out.push({ role: 'user', content: round.calls.map((c) => renderToolResponse(c.name, result(c))).join('\n\n') });
       for (const call of round.calls) {
         const images = await callImages(call, options.vision, fresh);
-        if (images.length) out.push({ role: 'user', content: `Image${images.length > 1 ? 's' : ''} returned by ${call.name}:`, images });
+        if (images.length) out.push({ role: 'user', content: imageCaption(call.name, images.length), images });
       }
     }
   }
@@ -132,48 +147,84 @@ export function latestCompaction(branch: Message[]): { messageIndex: number; par
 }
 
 /**
+ * Where the history resumes after the latest compaction: the user request the compacted turn was
+ * answering, or for /compact (which covers the whole turn) the request after it.
+ */
+export function compactionResume(branch: Message[]): { messageIndex: number; part: CompactionPart; keepFrom: number } | null {
+  const compaction = latestCompaction(branch);
+  if (!compaction) return null;
+  return { ...compaction, keepFrom: compaction.part.wholeTurn ? compaction.messageIndex + 1 : compaction.messageIndex - 1 };
+}
+
+export const withContextSummary = (summary: string, content: string) =>
+  `<context_summary>\nEarlier work on this task, summarized to save space:\n${summary}\n</context_summary>\n\n${content}`;
+
+/**
+ * The summary as a message of its own, for when the history does not resume at a user message that can
+ * carry it (a reminder note follows a /compact): without this the model would get neither.
+ */
+export function orphanSummary(branch: Message[], compaction: { part: CompactionPart; keepFrom: number }): ProviderMessage | null {
+  const resume = branch[compaction.keepFrom];
+  return resume && resume.role !== 'user' ? { role: 'user', content: withContextSummary(compaction.part.summary, '(Continue from this summary.)') } : null;
+}
+
+/**
+ * Where kept thinking starts on this branch (templates with `preserve_thinking`): at the beginning,
+ * unless old thinking was cleared to make room, then at the message recorded the last time it was.
+ */
+export function thinkingStart(branch: Message[]): number {
+  const id = branch.findLast((m) => m.stats?.thinkingFrom)?.stats?.thinkingFrom;
+  return id ? Math.max(0, branch.findIndex((m) => m.id === id)) : 0;
+}
+
+/**
  * Provider messages for a task conversation (without the system prompt). Everything before the
  * latest compaction is replaced by its summary, which is placed in front of the user request
- * that the compacted turn was answering.
+ * where the history resumes.
  */
 export async function buildTaskHistory(branch: Message[], options: HistoryOptions): Promise<ProviderMessage[]> {
-  const compaction = latestCompaction(branch);
+  const compaction = compactionResume(branch);
   const out: ProviderMessage[] = [];
   const lastAssistant = branch.map((m) => m.role).lastIndexOf('assistant');
   const fresh = freshScreens(branch, options.freshScreens);
+  const orphan = compaction && orphanSummary(branch, compaction);
+  if (orphan) out.push(orphan);
   for (let i = 0; i < branch.length; i++) {
     const m = branch[i];
-    const summaryHost = compaction && m.role === 'user' && i === compaction.messageIndex - 1;
-    if (compaction && i < compaction.messageIndex && !summaryHost) continue;
+    if (compaction && i < compaction.keepFrom) continue;
+    const summaryHost = compaction && m.role === 'user' && i === compaction.keepFrom;
     if (m.role === 'user') {
       const body = await withAttachments(m.content, m.attachments, options.vision);
-      if (summaryHost) body.content = `<context_summary>\nEarlier work on this task, summarized to save space:\n${compaction.part.summary}\n</context_summary>\n\n${body.content}`;
+      if (summaryHost) body.content = withContextSummary(compaction.part.summary, body.content);
       out.push({ role: 'user', ...body });
     } else if (m.role === 'assistant') {
+      const kept = options.thinkingFrom !== undefined && i >= options.thinkingFrom;
       if (m.parts?.length) {
         const fromRound = compaction && i === compaction.messageIndex ? compaction.part.round : 0;
-        out.push(...(await roundsToMessages(groupRounds(m.parts, fromRound), options, i === lastAssistant, i === lastAssistant, fresh)));
+        out.push(...(await roundsToMessages(groupRounds(m.parts, fromRound), options, kept || i === lastAssistant, i === lastAssistant, fresh)));
       } else if (m.content.trim() && m.status !== 'error') {
-        out.push({ role: 'assistant', content: m.content });
+        out.push({ role: 'assistant', content: m.content, ...(kept && m.reasoning ? { reasoning: m.reasoning } : {}) });
       }
     }
   }
   return out;
 }
 
-export function historyTokens(messages: ProviderMessage[]): number {
+/** `countThinking`: for templates that keep thinking, where it takes up room like any other text. */
+export function historyTokens(messages: ProviderMessage[], countThinking = false): number {
   return messages.reduce((sum, m) => {
     const calls = m.toolCalls?.reduce((s, c) => s + estimateTokens(c.arguments) + 8, 0) ?? 0;
-    return sum + estimateTokens(m.content) + 6 + calls + (m.images?.length ?? 0) * 768;
+    const thinking = countThinking && m.reasoning ? estimateTokens(m.reasoning) : 0;
+    return sum + estimateTokens(m.content) + 6 + calls + thinking + (m.images?.length ?? 0) * 768;
   }, 0);
 }
 
 /** Plain-text rendering of the work being compacted, for the summarization request. */
 export function transcriptForSummary(branch: Message[], currentMessageId: string, beforeRound: number, maxChars: number): string {
   const lines: string[] = [];
-  const compaction = latestCompaction(branch);
+  const compaction = compactionResume(branch);
   if (compaction) lines.push(`[Summary of even earlier work]\n${compaction.part.summary}`);
-  for (let i = compaction ? compaction.messageIndex - 1 : 0; i < branch.length; i++) {
+  for (let i = compaction ? compaction.keepFrom : 0; i < branch.length; i++) {
     const m = branch[i];
     if (!m) continue;
     if (m.role === 'user') {

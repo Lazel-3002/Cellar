@@ -7,13 +7,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AgentPart } from '../../src/shared/types/agent';
 import type { Message, StreamEvent } from '../../src/shared/types/chat';
 import { globToRegExp } from '../../src/main/agent/glob';
-import { buildTaskHistory } from '../../src/main/agent/history';
+import { buildTaskHistory, historyTokens, thinkingStart, transcriptForSummary } from '../../src/main/agent/history';
+import { measuredTokens } from '../../src/shared/context-usage';
 import { htmlToText, parseDuckDuckGoHtml, parseSearxngJson } from '../../src/main/agent/html';
 import { parseLooseJson, parseTextToolCall, textProtocolInstructions, ToolCallTagSplitter, type CallSplitPart } from '../../src/main/agent/text-protocol';
 import { canonicalUrl, extractUrls, isPrivateHost } from '../../src/main/agent/tools/web';
 import { PathAccessError, Workspace } from '../../src/main/agent/workspace';
 import { parseOllamaChatStream, toOllamaMessages } from '../../src/main/providers/ollama';
-import { streamChatCompletion, toOpenAIMessages, toolsBody } from '../../src/main/providers/openai-compat';
+import { streamChatCompletion, toOpenAIMessages, toolsBody, withPreservedThinking } from '../../src/main/providers/openai-compat';
 
 function streamOf(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -262,6 +263,57 @@ describe('buildTaskHistory', () => {
     expect(history[5].content).toBe('Done.');
   });
 
+  describe('kept thinking (preserve_thinking templates)', () => {
+    const thought = (text: string, round: number): AgentPart => ({ type: 'reasoning', round, text });
+    const branch = [
+      user('u1', 'Tidy up'),
+      assistant('a1', [thought('Look first.', 0), ...parts.slice(0, 2), thought('Now answer.', 1), { type: 'text', round: 1, text: 'One file.' }]),
+      user('u2', 'Thanks'),
+      assistant('a2', [thought('Say bye.', 0), { type: 'text', round: 0, text: 'Bye.' }]),
+      user('u3', 'And again'),
+      assistant('a3', []),
+    ];
+    const options = { protocol: 'native' as const, vision: false, trimOldResults: false };
+    const thinking = (history: Array<{ role: string; reasoning?: string }>) => history.filter((m) => m.role === 'assistant').map((m) => m.reasoning);
+
+    it('sends every reply’s thinking, including the final answer’s', async () => {
+      expect(thinking(await buildTaskHistory(branch, { ...options, thinkingFrom: 0 }))).toEqual(['Look first.', 'Now answer.', 'Say bye.']);
+    });
+
+    it('leaves out thinking from before the point it was cleared', async () => {
+      expect(thinking(await buildTaskHistory(branch, { ...options, thinkingFrom: 3 }))).toEqual([undefined, undefined, 'Say bye.']);
+    });
+
+    it('keeps only the latest reply’s thinking for other templates', async () => {
+      expect(thinking(await buildTaskHistory(branch.slice(0, 2), options))).toEqual(['Look first.', undefined]);
+      expect(thinking(await buildTaskHistory(branch, options))).toEqual([undefined, undefined, undefined]);
+    });
+
+    it('starts where the latest clearing recorded it', () => {
+      expect(thinkingStart(branch)).toBe(0);
+      const cleared = branch.map((m) => (m.id === 'a2' ? { ...m, stats: { thinkingFrom: 'a2' } } : m));
+      expect(thinkingStart(cleared)).toBe(3);
+      // The marked message is not on this path (cut off by a voice request): everything left is newer.
+      expect(thinkingStart(cleared.slice(4).map((m) => ({ ...m, stats: { thinkingFrom: 'a2' } })))).toBe(0);
+    });
+
+    it('counts thinking as room taken, and as sent again after the reply', () => {
+      const message = { role: 'assistant' as const, content: 'Bye.', reasoning: 'x'.repeat(360) };
+      expect(historyTokens([message], true) - historyTokens([message])).toBe(100);
+      const stats = { promptTokens: 1000, completionTokens: 300, reasoningTokens: 200 };
+      expect(measuredTokens(stats)).toBe(1100);
+      expect(measuredTokens({ ...stats, keepsThinking: true })).toBe(1300);
+    });
+
+    it('asks llama.cpp to keep it, alongside the other template settings', () => {
+      expect(withPreservedThinking({ chat_template_kwargs: { enable_thinking: false } })).toEqual({ chat_template_kwargs: { enable_thinking: false, preserve_thinking: true } });
+      expect(withPreservedThinking({})).toEqual({ chat_template_kwargs: { preserve_thinking: true } });
+      const reply = [{ role: 'assistant' as const, content: 'Bye.', reasoning: 'Say bye.' }];
+      expect(toOpenAIMessages(reply, 'llamacpp')).toEqual([{ role: 'assistant', content: 'Bye.', reasoning_content: 'Say bye.' }]);
+      expect(toOpenAIMessages(reply, 'lmstudio')).toEqual([{ role: 'assistant', content: 'Bye.' }]);
+    });
+  });
+
   it('rebuilds text-protocol rounds as tool_call blocks and tool_response turns', async () => {
     const history = await buildTaskHistory([user('u1', 'Tidy up'), assistant('a1', parts)], { protocol: 'text', vision: false, trimOldResults: false });
     expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user', 'assistant']);
@@ -280,5 +332,29 @@ describe('buildTaskHistory', () => {
     expect(history[0].content).toContain('<context_summary>');
     expect(history[0].content).toContain('the user refused to create b.md');
     expect(history[0].content.endsWith('Tidy up')).toBe(true);
+  });
+
+  it('keeps the summary when a reminder note follows a /compact', async () => {
+    const compacted: AgentPart[] = [...parts, { type: 'compaction', round: 3, summary: 'Tidied the folder.', compactedRounds: 3, wholeTurn: true }];
+    const note = assistant('note', [{ type: 'text', round: 0, text: 'Reminder: drink water' }]);
+    const history = await buildTaskHistory([user('u1', 'Tidy up'), assistant('a1', compacted), note, user('u2', 'Now add a README')], { protocol: 'native', vision: false, trimOldResults: false });
+    expect(history[0].role).toBe('user');
+    expect(history[0].content).toContain('Tidied the folder.');
+    expect(history).toHaveLength(3);
+  });
+
+  it('after /compact starts from the summary in front of the next request', async () => {
+    const compacted: AgentPart[] = [...parts, { type: 'compaction', round: 3, summary: 'Tidied the folder.', compactedRounds: 3, wholeTurn: true }];
+    const branch = [user('u0', 'Earlier request'), assistant('a0', [{ type: 'text', round: 0, text: 'Earlier answer' }]), user('u1', 'Tidy up'), assistant('a1', compacted), user('u2', 'Now add a README')];
+    const history = await buildTaskHistory(branch, { protocol: 'native', vision: false, trimOldResults: false });
+    expect(history.map((m) => m.role)).toEqual(['user']);
+    expect(history[0].content).toContain('Tidied the folder.');
+    expect(history[0].content.endsWith('Now add a README')).toBe(true);
+    // A later summary of the same conversation starts from this one, not from the old turns.
+    const transcript = transcriptForSummary([...branch, assistant('a2', [{ type: 'text', round: 0, text: 'Added README.md' }])], 'a2', Infinity, 10_000);
+    expect(transcript).toContain('Tidied the folder.');
+    expect(transcript).not.toContain('Earlier answer');
+    expect(transcript).not.toContain('Let me look.');
+    expect(transcript).toContain('Added README.md');
   });
 });

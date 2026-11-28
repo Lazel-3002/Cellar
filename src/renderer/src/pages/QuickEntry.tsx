@@ -39,7 +39,7 @@ export function QuickEntry() {
     setSending(true);
     setError(null);
     try {
-      const result = await invoke('chat:send', { content: text, attachmentIds: [], model: model.ref, thinking: effectiveThinking(model.reasoningStyle, thinking) });
+      const result = await invoke('chat:send', { content: text, attachmentIds: [], model: model.ref, thinking: effectiveThinking(model, thinking) });
       setText('');
       await invoke('app:openConversation', result.conversationId, 'chat');
     } catch (err) {

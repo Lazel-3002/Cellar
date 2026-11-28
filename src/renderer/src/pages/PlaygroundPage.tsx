@@ -183,7 +183,7 @@ export function PlaygroundPage() {
         toast.error(`Pick a model for ${LABELS[side].toLowerCase()} first`);
         return false;
       }
-      setup[side] = { ref: entry.ref, thinking: effectiveThinking(entry.reasoningStyle, thinking) };
+      setup[side] = { ref: entry.ref, thinking: effectiveThinking(entry, thinking) };
     }
     void run(text.trim(), setup);
     return true;

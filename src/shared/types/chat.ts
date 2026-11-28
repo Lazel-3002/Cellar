@@ -4,6 +4,7 @@ import type { DesignSelection, DesignStartOptions } from './design';
 import type { MathSelection, MathStartOptions } from './math';
 import type { StudyContext } from './study';
 import type { InferenceParams, ModelRef } from './models';
+import type { VoiceTurnContext } from './voice';
 
 export type Role = 'user' | 'assistant' | 'system';
 
@@ -30,7 +31,22 @@ export interface GenerationStats {
   promptTokensPerSecond?: number;
   promptTokens?: number;
   completionTokens?: number;
+  /** Agent turns add `completionTokens` up over every round; this is the last measured request's own. */
+  lastCompletionTokens?: number;
+  /** Part of that last completion that was thinking, which is not sent again unless `keepsThinking` is set. */
+  reasoningTokens?: number;
+  /** The model's template keeps earlier thinking, so later requests send this reply's thinking again. */
+  keepsThinking?: boolean;
+  /** Set when this reply cleared older thinking to make room: the id of the oldest message whose thinking is still sent. */
+  thinkingFrom?: string;
+  /** Agent turns: the round `promptTokens` was measured on. */
+  measuredRound?: number;
   stopReason?: string;
+  /**
+   * Cellar's own estimate of what the last request held, in tokens: the instructions, the tool
+   * definitions and the conversation. Next to the server's real `promptTokens` it shows how big each part is.
+   */
+  context?: { system: number; tools: number; history: number; countsThinking?: boolean };
 }
 
 export type MessageStatus = 'complete' | 'streaming' | 'stopped' | 'error';
@@ -56,11 +72,15 @@ export interface Message {
   createdAt: number;
 }
 
-export type ThinkingLevel = 'off' | 'on' | 'low' | 'medium' | 'high';
+export type ChatExportFormat = 'markdown' | 'json';
+
+export type ThinkingLevel ='off' | 'on' | 'low' | 'medium' | 'high';
 
 export interface ConversationSettings {
   thinking?: ThinkingLevel;
   inference?: Partial<InferenceParams>;
+  /** Started by Voice anywhere's Ask: where the request was spoken, for the model's instructions. */
+  voice?: VoiceTurnContext;
 }
 
 export interface Conversation {
@@ -136,6 +156,8 @@ export interface SendMessageInput {
   studyContext?: StudyContext;
   /** Title for a new conversation (no generated title). Set by scheduled runs. */
   title?: string;
+  /** A new conversation started by Voice anywhere's Ask (main process only; not accepted over IPC). */
+  voice?: VoiceTurnContext;
 }
 
 export interface SendMessageResult {

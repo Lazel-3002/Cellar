@@ -172,7 +172,7 @@ export function SideChat({ conversationId, onClose }: { conversationId: string; 
       conversationId,
       messages: requestMessages(messages),
       model: model.ref,
-      thinking: effectiveThinking(model.reasoningStyle, useUi.getState().thinking),
+      thinking: effectiveThinking(model, useUi.getState().thinking),
     }).catch((err: unknown) => {
       if (liveRef.current?.requestId !== reply.requestId) return;
       setReply(null);
@@ -284,7 +284,7 @@ export function SideChat({ conversationId, onClose }: { conversationId: string; 
             {entries.map((m, i) =>
               m.role === 'user' ? (
                 <div key={i} className="flex justify-end animate-fade-in">
-                  <div className="selectable max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2 text-[14px] leading-relaxed break-words whitespace-pre-wrap text-foreground">{m.content}</div>
+                  <div className="selectable max-w-[85%] rounded-2xl bg-bubble px-3.5 py-2 text-[14px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap text-foreground">{m.content}</div>
                 </div>
               ) : (
                 <Reply key={i} content={m.content} reasoning={m.reasoning} reasoningMs={m.reasoningMs} streaming={false} stopped={m.stopped} />

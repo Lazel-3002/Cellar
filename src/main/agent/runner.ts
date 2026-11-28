@@ -3,13 +3,16 @@ import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { codePermissionMode } from '@shared/code-commands';
+import { SCREEN_MARKER } from '@shared/computer';
+import { quotedTexts } from '@shared/decision';
 import { branchPath } from '@shared/message-tree';
 import type { AgentPart, ApprovalDecision, ApprovalRequest, ConversationKind, PermissionMode, ReasoningPart, TaskStartOptions, TaskState, TextPart, ToolPart } from '@shared/types/agent';
 import type { CodeMode } from '@shared/types/code';
 import type { ChatStreamEvent, GenerationStats, Message, ThinkingLevel } from '@shared/types/chat';
 import { DEFAULT_INFERENCE_PARAMS, type InferenceParams, type LoadConfig, type ModelEntry } from '@shared/types/models';
+import { fromVoiceTurn, isVoiceTurn, voiceSection } from '@shared/voice-anywhere';
 import { attachmentFromBytes } from '../chat/attachments';
-import { estimateTokens } from '../chat/context-window';
+import { compactionLimit, estimateTokens, parseContextOverflow } from '../chat/context-window';
 import { buildSystemPrompt, supportsArtifactInstructions } from '../chat/prompts';
 import { problemsAfterChange } from '../code/diagnostics';
 import { buildCodePrompt } from '../code/prompt';
@@ -17,7 +20,8 @@ import { loadProjectMemory, loadUserMemory } from '../code/session';
 import { snapshotBeforeChange } from '../code/snapshots';
 import { computer } from '../computer/controller';
 import { computerPrompt } from '../computer/prompt';
-import { assistantContext } from '../customize/context';
+import { assistantContext, liveSections } from '../customize/context';
+import { memoryAllowed } from '../customize/memory';
 import { buildDesignPrompt } from '../design/prompt';
 import { getDesign } from '../design/store';
 import { designToolsFor } from '../design/tools';
@@ -38,9 +42,11 @@ import type { Provider, ProviderMessage, ToolSchema } from '../providers/types';
 import { saveArtifactsFromMessage } from '../services/artifacts';
 import { getProject, projectKnowledge } from '../services/projects';
 import { settings } from '../services/settings';
+import { createDatedFolder } from '../system/dated-folder';
 import { paths } from '../system/paths';
 import { pdfAvailable } from './documents';
-import { buildTaskHistory, historyTokens, transcriptForSummary, type ToolProtocol } from './history';
+import { latestScale, thinkingShare } from '@shared/context-usage';
+import { buildTaskHistory, historyTokens, thinkingStart, transcriptForSummary, type HistoryOptions, type ToolProtocol } from './history';
 import { buildAgentPrompt, COMPACTION_SYSTEM, compactionRequest, CONTINUE_NUDGE } from './prompt';
 import { agentPowerShell } from './shell';
 import { parseLooseJson, parseTextToolCall, TEXT_PROTOCOL_STOPS, textProtocolInstructions, ToolCallTagSplitter } from './text-protocol';
@@ -215,9 +221,7 @@ export class TaskRunner {
       const recent = settings.get().recentFolders.filter((f) => f.toLowerCase() !== options.folder!.toLowerCase());
       settings.update({ recentFolders: [options.folder, ...recent] });
     } else {
-      const day = new Date().toISOString().slice(0, 10);
-      workDir = join(paths().cellarHome, 'tasks', `${day}-${conversationId.slice(0, 8)}`);
-      await mkdir(workDir, { recursive: true });
+      workDir = await createDatedFolder(join(paths().cellarHome, 'tasks'), conversationId);
     }
     return {
       folder: options.folder,
@@ -404,6 +408,8 @@ export class TaskRunner {
     let projectInstructions: string | undefined;
     let knowledge: string | undefined;
     const lastUser = [...branch].reverse().find((m) => m.role === 'user');
+    // Voice anywhere's shared chat: the request being answered is the spoken one (not typed after it in Cellar).
+    const voiceTurn = isVoiceTurn(conversation.settings.voice, lastUser?.id, branch.filter((m) => m.role === 'user').length);
     if (conversation.projectId) {
       try {
         const project = getProject(conversation.projectId);
@@ -467,6 +473,9 @@ export class TaskRunner {
     let nudged = false;
     let browserSteps = 0;
     let computerSteps = 0;
+    // Estimates run low on code, JSON and non-English text; the provider's real prompt size corrects them.
+    const keepsThinking = !!entry.capabilities.preserveThinking;
+    let tokenScale = latestScale(branch, entry.ref.modelId, keepsThinking);
     for (;;) {
       if (signal.aborted) throw signal.reason;
       if (task.steps >= task.maxSteps) {
@@ -497,20 +506,46 @@ export class TaskRunner {
             : task.code
               ? codeToolsFor(task.code.mode, task.permissionMode, app)
               : toolsFor(task.permissionMode, app, { pdf: pdfAvailable() });
+      // Memory follows the live setting every round: turning it off mid-run withdraws remember/forget and the memory block at once.
+      const memoryOn = memoryAllowed(store.incognito);
       const extras = await extraTools({
-        settings: app,
+        // Voice anywhere's computer-use keys turn computer use on for that request, whatever the setting says.
+        settings: { ...app, memoryEnabled: memoryOn, ...(voiceTurn && conversation.settings.voice?.mode === 'computer' ? { computerUse: true } : {}) },
         skills: customize.skills.length > 0,
         incognito: store.incognito,
         readOnly: task.permissionMode === 'plan' && !run.chat,
         browser: !task.math && !task.design && !task.study,
         reminders: !task.math && !task.design && !task.study,
+        expert: !task.math && !task.design && !task.study,
         computer: !task.math && !task.design && !task.study,
         images: !task.math && !task.study && !task.code && !store.incognito,
       });
       const tools = [...baseTools, ...extras];
-      const sections = tools.some((t) => t.category === 'computer')
-        ? [...customize.sections, computerPrompt({ vision: !!entry.capabilities.vision, modelId: entry.ref.modelId, readOnly: !tools.some((t) => t.name === 'computer_click') })]
-        : customize.sections;
+      // "Decision model only": no chat model at all. The request itself is the goal, quoted text is what it may type.
+      const quick = app.computerDecisionMode === 'decision' ? tools.find((t) => t.name === 'computer_auto') : undefined;
+      if (quick && round === 0 && lastUser?.content.trim()) {
+        const goal = lastUser.content.trim().slice(0, 600);
+        const args = { goal, texts: quotedTexts(lastUser.content), max_steps: 25 };
+        const call: ToolPart = { type: 'tool', id: `quick-${assistant.id}`, round, name: quick.name, argsText: JSON.stringify(args), args, status: 'running', category: 'computer' };
+        parts.push(call);
+        task.steps++;
+        onToken();
+        run.emit();
+        // The automatic reviewer is the chat model: ask the user instead.
+        await this.executeCall(run, call, tools, ctx.approvalMode === 'auto' ? { ...ctx, approvalMode: 'manual' } : ctx, callCounts);
+        // The report ends where the screen description begins.
+        const report = (call.result ?? '').split(SCREEN_MARKER)[0].trim();
+        parts.push({ type: 'text', round: round + 1, text: `**Quick clicks** (decision model only; no chat model was used)\n\n${call.status === 'done' ? report : (call.error ?? 'Nothing was done.')}` });
+        return;
+      }
+      const customizeSections = liveSections(customize, store.incognito);
+      const sections = [
+        ...(tools.some((t) => t.category === 'computer')
+          ? [...customizeSections, computerPrompt({ vision: !!entry.capabilities.vision, modelId: entry.ref.modelId, readOnly: !tools.some((t) => t.name === 'computer_click'), auto: tools.some((t) => t.name === 'computer_auto') })]
+          : customizeSections),
+        // Voice anywhere's chat: where it was spoken, and (on that turn) how to answer.
+        ...voiceSection(conversation.settings.voice, voiceTurn, app.voiceInstructions),
+      ];
       const schemas = tools.map(toolSchema);
       const customSystemPrompt = conversation.settings.inference?.systemPrompt ?? preset.inference.systemPrompt;
       const textProtocol = protocol === 'text' ? textProtocolInstructions(schemas) : undefined;
@@ -580,6 +615,7 @@ export class TaskRunner {
             userName: app.userName,
             preferences: app.personalPreferences,
             workDir: workspace.root,
+            folderChosen: task.folder !== null,
             code: task.code,
             permissionMode: task.permissionMode,
             allowCommands: task.allowCommands,
@@ -607,23 +643,50 @@ export class TaskRunner {
             extraSections: sections,
           });
       const toolTokens = protocol === 'native' ? estimateTokens(JSON.stringify(schemas)) : 0;
-      const history = await this.fitHistory(run, input, { system, protocol, budget: budget - toolTokens, contextLength, provider, load: preset.load, round });
-      if (nudged) history.push({ role: 'user', content: CONTINUE_NUDGE });
+      const fixedTokens = estimateTokens(system) + 6 + toolTokens;
+      const softBudget = compactionLimit(contextLength, budget, app.autoCompact, app.autoCompactThreshold);
+      const fitted = () =>
+        this.fitHistory(run, input, { system, protocol, budget, softBudget, fixedTokens, scale: tokenScale, contextLength, provider, load: preset.load, round, stats }).then((history) => {
+          if (nudged) history.push({ role: 'user', content: CONTINUE_NUDGE });
+          return history;
+        });
+      let history = await fitted();
+      let estimate = fixedTokens + historyTokens(history, keepsThinking);
 
       task.steps++;
       run.emit();
-      const result = await this.streamRound(run, {
-        provider,
-        entry,
-        thinking,
-        load: preset.load,
-        params: protocol === 'text' ? { ...params, stop: [...params.stop, ...TEXT_PROTOCOL_STOPS] } : params,
-        tools: protocol === 'native' ? schemas : undefined,
-        messages: [{ role: 'system', content: system }, ...history],
-        round,
-        stats,
-        onToken,
-      });
+      let result: Awaited<ReturnType<TaskRunner['streamRound']>>;
+      for (let attempt = 0; ; attempt++) {
+        const partsBefore = parts.length;
+        try {
+          result = await this.streamRound(run, {
+            provider,
+            entry,
+            thinking,
+            load: preset.load,
+            params: protocol === 'text' ? { ...params, stop: [...params.stop, ...TEXT_PROTOCOL_STOPS] } : params,
+            tools: protocol === 'native' ? schemas : undefined,
+            messages: [{ role: 'system', content: system }, ...history],
+            round,
+            stats,
+            onToken,
+          });
+          break;
+        } catch (err) {
+          // The server refused the request as too big although the estimate said it fit: learn the real
+          // size, make room (summarizing older work if needed) and send it again.
+          const overflow = parseContextOverflow(errorMessage(err));
+          if (!overflow || attempt >= 2 || signal.aborted || parts.length !== partsBefore) throw err;
+          tokenScale = Math.min(4, Math.max(tokenScale * 1.2, overflow.promptTokens ? (overflow.promptTokens / estimate) * 1.03 : 0));
+          log.warn(`context overflow (${overflow.promptTokens ?? 'unknown size'} tokens, estimated ${estimate}); retrying with scale ${tokenScale.toFixed(2)}`);
+          history = await fitted();
+          estimate = fixedTokens + historyTokens(history, keepsThinking);
+        }
+      }
+      if (result.promptTokens && estimate > 256) tokenScale = Math.min(4, Math.max(1, result.promptTokens / estimate));
+      // What this request held, so /context and the usage indicator can break the real total down.
+      stats.context = { system: estimateTokens(system) + 6, tools: toolTokens, history: historyTokens(history, keepsThinking), ...(keepsThinking ? { countsThinking: true } : {}) };
+      if (keepsThinking) stats.keepsThinking = true;
 
       if (result.calls.length === 0) {
         if (result.text.trim()) return;
@@ -667,25 +730,63 @@ export class TaskRunner {
   private async fitHistory(
     run: LiveRun,
     input: TaskRunInput,
-    o: { system: string; protocol: ToolProtocol; budget: number; contextLength: number; provider: Provider; load: LoadConfig; round: number },
+    o: { system: string; protocol: ToolProtocol; budget: number; softBudget: number; fixedTokens: number; scale: number; contextLength: number; provider: Provider; load: LoadConfig; round: number; stats: GenerationStats },
   ): Promise<ProviderMessage[]> {
     const vision = input.entry.capabilities.vision;
-    const systemTokens = estimateTokens(o.system) + 6;
-    const fits = (messages: ProviderMessage[]) => systemTokens + historyTokens(messages) <= o.budget;
+    const keepsThinking = !!input.entry.capabilities.preserveThinking;
+    const size = (messages: ProviderMessage[]) => (o.fixedTokens + historyTokens(messages, keepsThinking)) * o.scale;
+    // `fits`: the request is within the window. `roomy`: it is also under the auto-compact threshold.
+    const fits = (messages: ProviderMessage[]) => size(messages) <= o.budget;
+    const roomy = (messages: ProviderMessage[]) => size(messages) <= o.softBudget;
+    // After a compaction, the next few rounds only compact again once the window truly runs out.
+    const lastCompaction = run.parts.reduce((latest, p) => (p.type === 'compaction' ? p.round : latest), -Infinity);
+    const compactedRecently = o.round - lastCompaction < 3;
 
     // Computer use: a 16K window holds two whole looks at the screen besides the instructions; 32K holds three.
     const freshScreens = o.contextLength >= 24_000 ? 3 : 2;
-    let messages = await buildTaskHistory(this.branchWithLive(run, input), { protocol: o.protocol, vision, trimOldResults: false, freshScreens });
-    if (fits(messages)) return messages;
-    messages = await buildTaskHistory(this.branchWithLive(run, input), { protocol: o.protocol, vision, trimOldResults: true, freshScreens });
-    if (fits(messages)) return messages;
+    // Voice anywhere's shared chat: only from the latest spoken request on, never the requests before it.
+    const voice = input.store.getConversation(input.conversationId)?.settings.voice;
+    const branch = () => fromVoiceTurn(this.branchWithLive(run, input), voice);
+    const build = (options: Pick<HistoryOptions, 'trimOldResults' | 'hardResultLimit' | 'freshScreens'>) => {
+      const path = branch();
+      // Earlier replies keep their thinking from the last point it was cleared; cleared in this turn,
+      // only this reply (the last on the path) still has it.
+      const thinkingFrom = keepsThinking ? (o.stats.thinkingFrom ? path.length - 1 : thinkingStart(path)) : undefined;
+      return buildTaskHistory(path, { protocol: o.protocol, vision, thinkingFrom, ...options });
+    };
+    let messages = await build({ trimOldResults: false, freshScreens });
+    if (roomy(messages)) return messages;
+    // Old thinking goes first, all at once: one long re-read, after which the prompt again only grows at its end.
+    if (keepsThinking && !o.stats.thinkingFrom) {
+      o.stats.thinkingFrom = input.assistant.id;
+      messages = await build({ trimOldResults: false, freshScreens });
+      if (roomy(messages)) return messages;
+    }
+    const sizeBefore = size(messages);
+    messages = await build({ trimOldResults: true, freshScreens });
+    if (roomy(messages)) return messages;
+    // Past the auto-compact threshold but still within the window: only summarize if that has not just happened.
+    if (fits(messages) && compactedRecently) return messages;
     if (messages.length > 2) {
-      await this.compact(run, input, o);
-      messages = await buildTaskHistory(this.branchWithLive(run, input), { protocol: o.protocol, vision, trimOldResults: true, freshScreens });
+      try {
+        await this.compact(run, input, o);
+      } catch (err) {
+        // Summarizing early is an optimization: when the request still fits, carry on without it.
+        if (run.controller.signal.aborted || !fits(messages)) throw err;
+        run.state.statusMessage = undefined;
+        log.warn(`auto-compact failed, continuing: ${errorMessage(err)}`);
+        return messages;
+      }
+      messages = await build({ trimOldResults: true, freshScreens });
+      const part = [...run.parts].reverse().find((p) => p.type === 'compaction');
+      if (part?.type === 'compaction') {
+        part.tokensBefore = Math.round(sizeBefore);
+        part.tokensAfter = Math.round(size(messages));
+      }
       if (fits(messages)) return messages;
     }
     for (const limit of [4000, 1500, 600]) {
-      messages = await buildTaskHistory(this.branchWithLive(run, input), { protocol: o.protocol, vision, trimOldResults: true, hardResultLimit: limit, freshScreens: 1 });
+      messages = await build({ trimOldResults: true, hardResultLimit: limit, freshScreens: 1 });
       if (fits(messages)) return messages;
     }
     const context = o.contextLength.toLocaleString('en-US');
@@ -733,7 +834,7 @@ export class TaskRunner {
     run.emit();
   }
 
-  private async streamRound(run: LiveRun, o: RoundOptions): Promise<{ text: string; calls: ToolPart[] }> {
+  private async streamRound(run: LiveRun, o: RoundOptions): Promise<{ text: string; calls: ToolPart[]; promptTokens?: number }> {
     const { parts } = run;
     const splitter = new ToolCallTagSplitter();
     const nativeCalls = new Map<string, ToolPart>();
@@ -764,6 +865,8 @@ export class TaskRunner {
       thinking: o.thinking,
       load: o.load,
       tools: o.tools,
+      // llama.cpp keeps this conversation's context while it can (and on disk when that is on); incognito chats leave nothing.
+      cacheKey: run.store.incognito ? undefined : run.conversationId,
       signal: run.controller.signal,
       onStatus: (message) => {
         run.state.status = message ? 'loading-model' : 'streaming';
@@ -831,8 +934,15 @@ export class TaskRunner {
     endReasoning();
     if (text) text.text = text.text.replace(/\s+$/, '');
 
-    if (round.promptTokens) o.stats.promptTokens = round.promptTokens;
-    o.stats.completionTokens = (o.stats.completionTokens ?? 0) + (round.completionTokens ?? estimateTokens((text?.text ?? '') + (reasoning?.text ?? '')));
+    const completion = round.completionTokens ?? estimateTokens((text?.text ?? '') + (reasoning?.text ?? ''));
+    o.stats.completionTokens = (o.stats.completionTokens ?? 0) + completion;
+    if (round.promptTokens) {
+      o.stats.promptTokens = round.promptTokens;
+      o.stats.measuredRound = o.round;
+      o.stats.lastCompletionTokens = completion;
+      const sent = (text?.text.length ?? 0) + [...nativeCalls.values()].reduce((sum, c) => sum + c.name.length + c.argsText.length, 0) + textCalls.join('').length;
+      o.stats.reasoningTokens = thinkingShare(completion, reasoning?.text.length ?? 0, sent);
+    }
     if (round.tokensPerSecond) o.stats.tokensPerSecond = round.tokensPerSecond;
     if (o.stats.ttftMs === undefined && round.ttftMs !== undefined) o.stats.ttftMs = round.ttftMs;
 
@@ -870,7 +980,7 @@ export class TaskRunner {
         return call;
       });
     }
-    return { text: text?.text ?? '', calls };
+    return { text: text?.text ?? '', calls, promptTokens: round.promptTokens };
   }
 
   private async executeCall(run: LiveRun, call: ToolPart, tools: AgentTool[], ctx: ToolContext, counts: Map<string, number>): Promise<void> {
@@ -927,10 +1037,19 @@ export class TaskRunner {
           tool.category === 'browser' ||
           tool.category === 'computer' ||
           tool.category === 'connector' ||
-          (tool.category === 'edit' && task.permissionMode !== 'auto-edits') ||
+          // Deleting is the one file change "auto-accept edits" does not wave through.
+          (tool.category === 'edit' && (task.permissionMode !== 'auto-edits' || tool.name === 'delete_file')) ||
           (tool.category === 'command' && !task.allowCommands));
-      const needsApproval = needsApprovalBase && mode !== 'bypass';
-      if (request && needsApproval && mode === 'auto' && ctx.autoApprove) {
+      // A question is for the user alone: no approval mode, reviewer model or "always allow" answers it for them.
+      const isQuestion = request?.kind === 'question';
+      // Sending code to another company's model is the user's call too: bypass and the reviewer model do not stand in
+      // for them. A yes for "this task" (or turning the question off in Settings) is the only way past it.
+      const isExpert = request?.kind === 'expert';
+      // A computer step that sends, pays, deletes or closes (see riskOf) is never the reviewer model's to allow.
+      const isRiskyComputerStep = tool.category === 'computer' && request?.kind === 'action';
+      let answer: string | undefined;
+      const needsApproval = isQuestion || (isExpert && !task.expertAllowed) || (needsApprovalBase && mode !== 'bypass');
+      if (request && needsApproval && !isQuestion && !isExpert && !isRiskyComputerStep && mode === 'auto' && ctx.autoApprove) {
         call.approval = request;
         const verdict = await ctx.autoApprove(request);
         if (!verdict.allow) {
@@ -944,7 +1063,11 @@ export class TaskRunner {
         call.approval = request;
         call.status = 'awaiting-approval';
         const decision = await this.waitForApproval(run, call);
-        if (decision.action === 'deny') {
+        if (isQuestion) {
+          // "Skip" arrives as a denial; the model still gets a normal result and carries on.
+          answer = decision.action === 'deny' ? undefined : decision.feedback?.trim() || undefined;
+          call.feedback = answer;
+        } else if (decision.action === 'deny') {
           call.status = 'denied';
           call.feedback = decision.feedback?.trim() || undefined;
           call.result = `The user denied this action.${call.feedback ? ` Their note: "${call.feedback}"` : ''} Do not retry it; continue another way or ask the user.`;
@@ -960,6 +1083,7 @@ export class TaskRunner {
           }
           if (tool.category === 'connector') await tool.onAllowAll?.();
           if (tool.category === 'computer' && request.kind === 'computer') task.computerAllowed = true;
+          if (request.kind === 'expert') task.expertAllowed = true;
         }
       }
       call.status = 'running';
@@ -968,6 +1092,7 @@ export class TaskRunner {
       run.emit();
       const output = await tool.run(args, {
         ...ctx,
+        answer,
         onOutput: (text) => {
           if (call.status !== 'running') return;
           call.result = text.length > LIVE_OUTPUT_CHARS ? text.slice(-LIVE_OUTPUT_CHARS) : text;
@@ -976,6 +1101,11 @@ export class TaskRunner {
         recordResultImages: async (images) => {
           const refs = await Promise.all(images.map((img, i) => attachmentFromBytes(`${tool.name}-${i + 1}.${img.mime.split('/')[1] ?? 'png'}`, img.mime, Buffer.from(img.base64, 'base64'))));
           call.resultImages = [...(call.resultImages ?? []), ...refs.map((r) => r.id)];
+        },
+        // A notice for the user only: history.ts never sends memory parts to the model.
+        recordMemory: (change) => {
+          run.parts.push({ type: 'memory', round: call.round, ...change });
+          run.emit();
         },
       });
       call.result = repeats > 0 ? `${output}\n\n[You already made this exact call earlier in this task. Use the result you have and move on to the next step.]` : output;
@@ -1006,9 +1136,10 @@ export class TaskRunner {
     run.emit.flush();
     const conversation = store.getConversation(conversationId);
     const title = conversation?.title || agentNoun(conversation?.kind).fallback;
-    bus.emit('tasks:notify', { conversationId, conversationKind: conversation?.kind ?? 'task', kind: 'approval', title: `${title} needs your approval`, body: call.approval?.title ?? call.name });
-    // While the model is using the computer, Cellar's window is out of the way: ask on the on-screen bar too.
-    if (call.approval) computer.approvalWaiting(run.messageId, call.id, call.approval);
+    const asking = call.approval?.kind === 'question';
+    bus.emit('tasks:notify', { conversationId, conversationKind: conversation?.kind ?? 'task', kind: 'approval', title: `${title} ${asking ? 'has a question' : 'needs your approval'}`, body: call.approval?.title ?? call.name });
+    // While the model is using the computer, Cellar's window is out of the way: ask on the on-screen bar too (it only offers Allow and Deny, so not for questions).
+    if (call.approval && !asking) computer.approvalWaiting(run.messageId, call.id, call.approval);
     return new Promise((resolve, reject) => {
       const onAbort = () => {
         run.approvals.delete(call.id);

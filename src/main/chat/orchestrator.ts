@@ -1,5 +1,5 @@
 import { branchPath, latestLeaf } from '@shared/message-tree';
-import type { ApprovalDecision, ConversationKind, PermissionMode } from '@shared/types/agent';
+import type { ApprovalDecision, ConversationKind, MemoryChange, PermissionMode } from '@shared/types/agent';
 import type { CodeMode } from '@shared/types/code';
 import type { DesignStartOptions } from '@shared/types/design';
 import type { MathStartOptions } from '@shared/types/math';
@@ -16,6 +16,10 @@ import type {
   ThinkingLevel,
 } from '@shared/types/chat';
 import { DEFAULT_INFERENCE_PARAMS, type ModelEntry, type ModelRef } from '@shared/types/models';
+import { fromVoiceTurn, isVoiceTurn, voiceSection } from '@shared/voice-anywhere';
+import { statsScale, summaryTokens, contextAfterCompaction, contextUsedTokens, latestScale, measuredTokens, pendingTokens, thinkingShare } from '@shared/context-usage';
+import { compactionResume, orphanSummary, thinkingStart, transcriptForSummary, withContextSummary } from '../agent/history';
+import { COMPACTION_SYSTEM, compactionRequest } from '../agent/prompt';
 import { TaskRunner } from '../agent/runner';
 import { prepareCodeSession } from '../code/session';
 import { prepareDesignSession } from '../design/session';
@@ -34,11 +38,11 @@ import { errorMessage, newId, throttle } from '../lib/util';
 import { getPreset } from '../models/presets';
 import { providers } from '../providers/registry';
 import type { ProviderMessage } from '../providers/types';
-import { discardIncognitoArtifacts, saveArtifactsFromMessage } from '../services/artifacts';
+import { discardIncognitoArtifacts, saveArtifactsFromMessage, saveIncognitoArtifacts } from '../services/artifacts';
 import { getProject, projectKnowledge } from '../services/projects';
 import { settings } from '../services/settings';
 import { attachmentRefs, withAttachments } from './attachments';
-import { estimateTokens, fitToContext } from './context-window';
+import { compactionLimit, estimateTokens, fitToContext, messageTokens } from './context-window';
 import { buildSystemPrompt, chatToolGuidance, cleanTitle, fallbackTitle, parseFollowUps, supportsArtifactInstructions } from './prompts';
 
 const log = logger('chat');
@@ -59,13 +63,17 @@ class ChatOrchestrator {
   private readonly memory = new MemoryChatStore();
   private readonly sqlite = new SqliteChatStore();
   private readonly active = new Map<string, ActiveGeneration>();
+  /** Summaries being written by /compact; a message sent meanwhile waits, so it is built on the summary. */
+  private readonly compacting = new Map<string, Promise<unknown>>();
   private readonly finishedListeners = new Set<(event: TurnFinished) => void>();
   readonly tasks = new TaskRunner({
     onFinished: (input, result) => {
-      if (result.status === 'complete' && input.assistant.parentId && settings.get().autoTitle && this.needsTitle.delete(input.conversationId)) {
+      // "Decision model only" turns must not load the chat model afterwards for a title or follow-ups.
+      const quick = !!input.store.getMessage(input.assistant.id)?.parts?.some((p) => p.type === 'tool' && p.id.startsWith('quick-'));
+      if (!quick && result.status === 'complete' && input.assistant.parentId && settings.get().autoTitle && this.needsTitle.delete(input.conversationId)) {
         void this.autoTitle(input.store, input.conversationId, input.entry, input.assistant.parentId, result.text);
       }
-      if (result.status === 'complete' && input.assistant.parentId) void this.followUps(input.store, input.conversationId, input.entry, input.assistant.parentId, input.assistant.id, result.text);
+      if (!quick && result.status === 'complete' && input.assistant.parentId) void this.followUps(input.store, input.conversationId, input.entry, input.assistant.parentId, input.assistant.id, result.text);
       this.turnFinished({ conversationId: input.conversationId, messageId: input.assistant.id, status: result.status, error: input.store.getMessage(input.assistant.id)?.error });
     },
   });
@@ -130,6 +138,7 @@ class ChatOrchestrator {
     const content = input.content.trim();
     if (!content && input.attachmentIds.length === 0) throw new Error('Type a message first.');
     const entry = await this.resolveModel(input.model);
+    if (input.conversationId) await this.compactionDone(input.conversationId);
 
     let store: ChatStore = input.incognito ? this.memory : this.sqlite;
     let conversation: Conversation | undefined;
@@ -167,7 +176,7 @@ class ChatOrchestrator {
         starred: false,
         currentLeafId: null,
         model: input.model,
-        settings: { thinking: input.thinking },
+        settings: { thinking: input.thinking, ...(input.voice ? { voice: input.voice } : {}) },
         task,
         incognito: store.incognito,
         createdAt: created,
@@ -212,7 +221,8 @@ class ChatOrchestrator {
     store.updateConversation(conversation.id, {
       currentLeafId: assistant.id,
       model: input.model,
-      settings: { ...conversation.settings, thinking: input.thinking },
+      // A spoken request records which message it was: the shared voice chat's history starts there.
+      settings: { ...conversation.settings, thinking: input.thinking, ...(input.voice ? { voice: { ...input.voice, messageId: user.id } } : {}) },
       ...(conversation.title
         ? {}
         : { title: fallbackTitle(content || user.attachments[0]?.name || (kind === 'code' ? 'New session' : kind === 'design' ? 'New design' : kind === 'math' ? 'New board' : kind === 'study' ? 'New chat' : isTask ? 'New task' : 'New chat')) }),
@@ -387,6 +397,7 @@ class ChatOrchestrator {
   }
 
   async regenerate(conversationId: string, assistantMessageId: string, model?: ModelRef, thinking?: ThinkingLevel): Promise<SendMessageResult> {
+    await this.compactionDone(conversationId);
     const store = this.store(conversationId);
     const conversation = store.getConversation(conversationId);
     const previous = store.getMessage(assistantMessageId);
@@ -406,7 +417,131 @@ class ChatOrchestrator {
     return { conversationId, userMessageId: previous.parentId, assistantMessageId: assistant.id };
   }
 
+  /**
+   * /compact: the model summarizes the conversation so far, and later requests start from that summary
+   * instead of the full history. The summary is stored on the latest reply, so going back to an earlier
+   * branch keeps its full history.
+   */
+  compact(conversationId: string, focus = ''): Promise<{ tokensBefore: number; tokensAfter: number }> {
+    if (this.compacting.has(conversationId)) return Promise.reject(new Error('This conversation is already being compacted.'));
+    const job = this.compactNow(conversationId, focus).finally(() => this.compacting.delete(conversationId));
+    this.compacting.set(conversationId, job);
+    return job;
+  }
+
+  private async compactionDone(conversationId: string): Promise<void> {
+    // A failed summary is reported to whoever asked for it; the message then goes out with the full history.
+    await this.compacting.get(conversationId)?.catch(() => undefined);
+  }
+
+  private async compactNow(conversationId: string, focus: string): Promise<{ tokensBefore: number; tokensAfter: number }> {
+    const store = this.store(conversationId);
+    const conversation = store.getConversation(conversationId);
+    if (!conversation?.currentLeafId) throw new Error('There is nothing to compact yet.');
+    if (this.tasks.isRunningIn(conversationId) || [...this.active.values()].some((a) => a.state.conversationId === conversationId)) {
+      throw new Error('Wait for the reply to finish, then compact.');
+    }
+    const branch = branchPath(store.listMessages(conversationId), conversation.currentLeafId);
+    const last = branch.at(-1);
+    if (!last || last.role !== 'assistant' || branch.length < 2) throw new Error('There is nothing to compact yet.');
+    const previous = compactionResume(branch);
+    if (previous?.part.wholeTurn && previous.messageIndex === branch.length - 1) throw new Error('This conversation was just compacted.');
+    const ref = last.model ?? conversation.model;
+    if (!ref) throw new Error('Pick a model first.');
+    const entry = await this.resolveModel({ providerId: ref.providerId, modelId: ref.modelId });
+    return this.summarizeThrough(store, conversationId, branch, entry, focus, new AbortController().signal);
+  }
+
+  /**
+   * Summarize `branch` (which ends in an assistant reply) and store the summary on that reply.
+   * Shared by /compact and by auto-compact before a chat request that would fill the window.
+   */
+  private async summarizeThrough(
+    store: ChatStore,
+    conversationId: string,
+    branch: Message[],
+    entry: ModelEntry,
+    focus: string,
+    signal: AbortSignal,
+    /** Size of the context right now when the caller knows it better than the last reply's measurement. */
+    currentTokens?: number,
+  ): Promise<{ tokensBefore: number; tokensAfter: number }> {
+    const last = branch.at(-1)!;
+    const preset = getPreset(entry.ref, entry.contextLength);
+    const contextLength = entry.loadedContextLength ?? (typeof preset.load.contextLength === 'number' ? preset.load.contextLength : entry.contextLength ?? 8192);
+    const transcript = transcriptForSummary(branch, last.id, Infinity, Math.floor(contextLength * 0.5 * 3.2));
+
+    let summary = '';
+    for await (const event of providers.get(entry.ref.providerId).chat({
+      entry,
+      messages: [
+        { role: 'system', content: COMPACTION_SYSTEM },
+        { role: 'user', content: compactionRequest(transcript, focus) },
+      ],
+      params: { ...DEFAULT_INFERENCE_PARAMS, temperature: 0.2, maxTokens: 1200 },
+      thinking: 'off',
+      load: preset.load,
+      signal,
+      onStatus: () => undefined,
+    })) {
+      if (event.type === 'text') summary += event.delta;
+      if (event.type === 'error') throw new Error(event.message);
+    }
+    summary = summary.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    if (!summary) throw new Error('The model could not summarize this conversation.');
+
+    // Read again: a memory notice may have been added while the summary was being written.
+    const latest = store.getMessage(last.id) ?? last;
+    // A plain reply keeps its thinking and text as parts, so it still shows the same once the note is added.
+    const parts = latest.parts?.length
+      ? [...latest.parts]
+      : [...(last.reasoning ? [{ type: 'reasoning' as const, round: 0, text: last.reasoning, durationMs: last.stats?.reasoningMs }] : []), { type: 'text' as const, round: 0, text: last.content }];
+    const round = Math.max(0, ...parts.map((p) => p.round)) + 1;
+    // Sizes in the server's own tokens: the last reply measured the whole request, and the same request
+    // minus the history, plus the summary, is what the next one will hold.
+    // The last reply may have recorded nothing (a note, a failed reply), so look further back.
+    const stats = branch.findLast((m) => m.stats?.context)?.stats;
+    const scale = statsScale(stats);
+    const tools = entry.capabilities.tools;
+    let fixed: number;
+    if (stats?.context) fixed = stats.context.system + (tools ? stats.context.tools : 0);
+    else {
+      const info = await this.contextInfo(conversationId);
+      fixed = info ? info.systemPrompt.tokens + info.skills.tokens + info.projectContext.tokens + (tools ? info.tools.tokens : 0) : 0;
+    }
+    const tokensBefore = Math.round(currentTokens ?? contextUsedTokens(branch) ?? fixed + estimateTokens(transcript));
+    const tokensAfter = Math.min(tokensBefore, Math.round((fixed + summaryTokens(summary)) * scale));
+    parts.push({ type: 'compaction', round, summary, compactedRounds: round, wholeTurn: true, tokensBefore, tokensAfter });
+    store.updateMessage(last.id, { parts });
+    this.notify(conversationId);
+    return { tokensBefore, tokensAfter };
+  }
+
+  /**
+   * Memory changes the background memory pass made from this conversation, shown as notices under the
+   * latest finished reply on the current branch. Display only: notices are never sent to a model.
+   */
+  addMemoryNotices(conversationId: string, changes: MemoryChange[]): void {
+    if (!changes.length) return;
+    const store = this.store(conversationId);
+    const conversation = store.getConversation(conversationId);
+    if (!conversation || store.incognito) return;
+    const branch = branchPath(store.listMessages(conversationId), conversation.currentLeafId);
+    // A reply that is still being written owns its parts; the notices go on the one before it.
+    const last = [...branch].reverse().find((m) => m.role === 'assistant' && (m.status === 'complete' || m.status === 'stopped') && !this.active.has(m.id));
+    if (!last) return;
+    // A plain reply keeps its thinking and text as parts, so it still shows the same once the notices are added.
+    const parts = last.parts?.length
+      ? [...last.parts]
+      : [...(last.reasoning ? [{ type: 'reasoning' as const, round: 0, text: last.reasoning, durationMs: last.stats?.reasoningMs }] : []), { type: 'text' as const, round: 0, text: last.content }];
+    const round = Math.max(0, ...parts.map((p) => p.round));
+    for (const change of changes) parts.push({ type: 'memory', round, automatic: true, ...change });
+    store.updateMessage(last.id, { parts });
+    this.notify(conversationId);
+  }
+
   async edit(conversationId: string, userMessageId: string, content: string, model: ModelRef, thinking: ThinkingLevel): Promise<SendMessageResult> {
+    await this.compactionDone(conversationId);
     const store = this.store(conversationId);
     const conversation = store.getConversation(conversationId);
     const previous = store.getMessage(userMessageId);
@@ -472,6 +607,24 @@ class ChatOrchestrator {
     discardIncognitoArtifacts(conversationId);
   }
 
+  /** Turns an incognito chat into a normal saved chat. Returns the saved chat's id; the incognito copy is then discarded. */
+  saveIncognito(conversationId: string): string {
+    const source = this.memory.getConversation(conversationId);
+    if (!source) throw new Error('Incognito chat not found');
+    if ([...this.active.values()].some((a) => a.state.conversationId === conversationId)) throw new Error('Wait for the reply to finish before saving this chat.');
+    const id = newId();
+    const now = Date.now();
+    this.sqlite.createConversation({ ...source, id, incognito: false, starred: false, createdAt: now, updatedAt: now });
+    for (const m of this.memory.listMessages(conversationId)) {
+      this.sqlite.insertMessage({ ...m, conversationId: id });
+      this.sqlite.indexMessage({ ...m, conversationId: id });
+    }
+    saveIncognitoArtifacts(conversationId, id);
+    this.discardIncognito(conversationId);
+    this.notify(id);
+    return id;
+  }
+
   private newAssistant(conversationId: string, parentId: string, entry: ModelEntry, task = false): Message {
     return {
       id: newId(),
@@ -487,14 +640,26 @@ class ChatOrchestrator {
     };
   }
 
-  private async buildMessages(store: ChatStore, conversation: Conversation, parentId: string, entry: ModelEntry): Promise<{ messages: ProviderMessage[]; system: string }> {
-    const history = branchPath(store.listMessages(conversation.id), parentId).filter(
-      (m) => m.role === 'user' || (m.role === 'assistant' && m.content.trim() && m.status !== 'error'),
+  private async buildMessages(store: ChatStore, conversation: Conversation, parentId: string, entry: ModelEntry, clearThinking = false): Promise<{ messages: ProviderMessage[]; system: string }> {
+    const voice = conversation.settings.voice;
+    const branch = branchPath(store.listMessages(conversation.id), parentId);
+    // Templates with preserve_thinking get earlier replies' thinking again, from the last point it was cleared.
+    const thinkingFrom = entry.capabilities.preserveThinking && !clearThinking ? thinkingStart(branch) : branch.length;
+    const compaction = compactionResume(branch);
+    const summaryHost = compaction && branch[compaction.keepFrom]?.role === 'user' ? branch[compaction.keepFrom].id : null;
+    const history = fromVoiceTurn(
+      (compaction ? branch.slice(compaction.keepFrom) : branch).filter((m) => m.role === 'user' || (m.role === 'assistant' && m.content.trim() && m.status !== 'error')),
+      voice,
     );
     const out: ProviderMessage[] = [];
+    const orphan = compaction && !voice ? orphanSummary(branch, compaction) : null;
+    if (orphan) out.push(orphan);
     for (const m of history) {
-      if (m.role === 'user') out.push({ role: 'user', ...(await withAttachments(m.content, m.attachments, entry.capabilities.vision)) });
-      else out.push({ role: 'assistant', content: m.content });
+      if (m.role === 'user') {
+        const body = await withAttachments(m.content, m.attachments, entry.capabilities.vision);
+        if (compaction && m.id === summaryHost) body.content = withContextSummary(compaction.part.summary, body.content);
+        out.push({ role: 'user', ...body });
+      } else out.push({ role: 'assistant', content: m.content, ...(m.reasoning && branch.indexOf(m) >= thinkingFrom ? { reasoning: m.reasoning } : {}) });
     }
     const app = settings.get();
     let projectName: string | undefined;
@@ -524,16 +689,16 @@ class ChatOrchestrator {
       artifacts: app.artifacts && supportsArtifactInstructions(entry),
       inlineVisualizations: app.inlineVisualizations && supportsArtifactInstructions(entry),
       inlineImages: app.inlineImages,
-      extraSections: customize.sections,
+      extraSections: [...customize.sections, ...voiceSection(voice, isVoiceTurn(voice, lastUser?.id, history.filter((m) => m.role === 'user').length), app.voiceInstructions)],
     });
     return { messages: out, system };
   }
 
   /** Chats go through the agent loop when the model calls tools natively and any chat tool is on. */
-  private async chatUsesTools(store: ChatStore, entry: ModelEntry): Promise<boolean> {
+  private async chatUsesTools(store: ChatStore, entry: ModelEntry, voiceComputer = false): Promise<boolean> {
     if (!entry.capabilities.tools) return false;
     const app = settings.get();
-    if (app.chatWebSearch || app.browserEnabled || app.computerUse) return true;
+    if (app.chatWebSearch || app.browserEnabled || app.computerUse || voiceComputer) return true;
     const hasChatRef = app.chatReferenceEnabled || app.searchPastChats;
     if (!store.incognito && (app.memoryEnabled || hasChatRef)) return true;
     if (connectors.available().length > 0) return true;
@@ -541,7 +706,10 @@ class ChatOrchestrator {
   }
 
   private async generate(store: ChatStore, conversationId: string, assistant: Message, entry: ModelEntry, thinking: ThinkingLevel, autoTitle: boolean): Promise<void> {
-    if (await this.chatUsesTools(store, entry).catch(() => false)) {
+    // Voice anywhere's computer-use keys turn computer use on for that request.
+    const voice = store.getConversation(conversationId)?.settings.voice;
+    const voiceComputer = voice?.mode === 'computer' && isVoiceTurn(voice, assistant.parentId, 1);
+    if (await this.chatUsesTools(store, entry, voiceComputer).catch(() => false)) {
       if (autoTitle) this.needsTitle.add(conversationId);
       await this.runTask(store, conversationId, assistant, entry, thinking);
       return;
@@ -562,18 +730,55 @@ class ChatOrchestrator {
       if (!conversation || !assistant.parentId) throw new Error('Conversation not found');
       const preset = getPreset(entry.ref, entry.contextLength);
       const params = { ...preset.inference, ...conversation.settings.inference, stop: conversation.settings.inference?.stop ?? preset.inference.stop };
-      const { messages, system } = await this.buildMessages(store, conversation, assistant.parentId, entry);
+      let { messages, system } = await this.buildMessages(store, conversation, assistant.parentId, entry);
 
       const contextLength =
         entry.loadedContextLength ?? (typeof preset.load.contextLength === 'number' ? preset.load.contextLength : entry.contextLength ?? 8192);
       const reserve = params.maxTokens ?? Math.min(4096, Math.floor(contextLength * 0.25));
-      const fitted = fitToContext({ role: 'system', content: system }, messages, Math.max(512, contextLength - reserve), params.contextOverflow);
+      const budget = Math.max(512, contextLength - reserve);
+      // Estimates run low on code and non-English text: correct them by what the server last counted.
+      const keepsThinking = !!entry.capabilities.preserveThinking;
+      const scale = latestScale(branchPath(store.listMessages(conversationId), assistant.parentId), entry.ref.modelId, keepsThinking);
+
+      // Auto-compact: past the threshold, summarize the conversation so far instead of letting the
+      // overflow policy cut turns out of it. Falls back to that policy if summarizing fails.
+      const app = settings.get();
+      const used = () => [{ role: 'system' as const, content: system }, ...messages].reduce((sum, m) => sum + messageTokens(m), 0) * scale;
+      const limit = compactionLimit(contextLength, budget, app.autoCompact, app.autoCompactThreshold);
+      // Kept thinking goes first, all at once: one long re-read, before anything is summarized or dropped.
+      if (keepsThinking && used() > limit) {
+        stats.thinkingFrom = assistant.id;
+        ({ messages, system } = await this.buildMessages(store, conversation, assistant.parentId, entry, true));
+      }
+      if (app.autoCompact && used() > limit) {
+        const earlier = branchPath(store.listMessages(conversationId), assistant.parentId).slice(0, -1);
+        const host = earlier.at(-1);
+        const previous = compactionResume(earlier);
+        const alreadyCompacted = previous?.part.wholeTurn && previous.messageIndex === earlier.length - 1;
+        if (host?.role === 'assistant' && host.status === 'complete' && earlier.length >= 2 && !alreadyCompacted) {
+          state.statusMessage = 'Compacting the conversation to free up context…';
+          emit();
+          try {
+            await this.summarizeThrough(store, conversationId, earlier, entry, '', controller.signal, Math.round(used()));
+            ({ messages, system } = await this.buildMessages(store, conversation, assistant.parentId, entry, !!stats.thinkingFrom));
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+            log.warn(`auto-compact failed, continuing: ${errorMessage(err)}`);
+          }
+          state.statusMessage = undefined;
+        }
+      }
+
+      const fitted = fitToContext({ role: 'system', content: system }, messages, Math.floor(budget / scale), params.contextOverflow);
       if (fitted.overflow) {
         throw new Error(
           `This conversation (~${fitted.estimatedTokens.toLocaleString('en-US')} tokens) no longer fits the ${contextLength.toLocaleString('en-US')}-token context window. Start a new chat, raise the context length in Load settings, or choose a different overflow policy.`,
         );
       }
       if (fitted.dropped > 0) log.info(`dropped ${fitted.dropped} messages to fit context`);
+      const systemTokens = messageTokens(fitted.messages[0]);
+      stats.context = { system: systemTokens, tools: 0, history: fitted.estimatedTokens - systemTokens, ...(keepsThinking ? { countsThinking: true } : {}) };
+      if (keepsThinking) stats.keepsThinking = true;
 
       const provider = providers.get(entry.ref.providerId);
       emit();
@@ -583,6 +788,7 @@ class ChatOrchestrator {
         params,
         thinking,
         load: preset.load,
+        cacheKey: store.incognito ? undefined : conversationId,
         signal: controller.signal,
         onStatus: (message) => {
           if (message) {
@@ -673,6 +879,7 @@ class ChatOrchestrator {
     final.totalMs = end - timing.requestStart;
     if (timing.firstReasoning) final.reasoningMs = (timing.firstText ?? end) - timing.firstReasoning;
     final.completionTokens ??= estimateTokens(state.content + state.reasoning);
+    final.reasoningTokens = thinkingShare(final.completionTokens, state.reasoning.length, state.content.length);
     if (!final.tokensPerSecond && timing.firstToken && end > timing.firstToken) {
       final.tokensPerSecond = final.completionTokens / ((end - timing.firstToken) / 1000);
     }
@@ -779,34 +986,36 @@ class ChatOrchestrator {
     const preset = getPreset(entry.ref, entry.contextLength);
     const contextLength = entry.loadedContextLength ?? (typeof preset.load.contextLength === 'number' ? preset.load.contextLength : entry.contextLength ?? 8192);
 
-    // Get real token counts + reasoning time from the last assistant message with stats.
-    let promptTokens: number | undefined;
-    let completionTokens: number | undefined;
-    let reasoningMs: number | undefined;
-    let completionMessageId: string | undefined;
+    // Real token counts + reasoning time from the last assistant message with stats.
+    let branch: Message[] = [];
+    let statsIndex = -1;
     if (conversationId && conversation?.currentLeafId) {
-      const store = this.store(conversationId);
-      const history = branchPath(store.listMessages(conversationId), conversation.currentLeafId);
-      for (let i = history.length - 1; i >= 0; i--) {
-        const m = history[i];
-        if (m.role === 'assistant' && m.stats?.promptTokens != null) {
-          promptTokens = m.stats.promptTokens;
-          completionTokens = m.stats.completionTokens;
-          reasoningMs = m.stats.reasoningMs;
-          completionMessageId = m.id;
-          break;
-        }
-      }
+      branch = branchPath(this.store(conversationId).listMessages(conversationId), conversation.currentLeafId);
+      statsIndex = branch.findLastIndex((m) => m.role === 'assistant' && m.stats?.promptTokens != null);
     }
+    const stats = statsIndex >= 0 ? branch[statsIndex].stats : undefined;
+    const completionMessageId = statsIndex >= 0 ? branch[statsIndex].id : undefined;
+    const promptTokens = stats?.promptTokens;
+    // What that reply added to later requests (not an agent turn's earlier rounds, nor thinking).
+    const completionTokens = Math.max(0, (measuredTokens(stats) ?? promptTokens ?? 0) - (promptTokens ?? 0));
+    const reasoningMs = stats?.reasoningMs;
+    const scale = statsScale(stats);
+    // After /compact the last reply's count is from before the summary: use the size the summary left.
+    const compacted = contextAfterCompaction(branch);
+    const measured = compacted ? compacted.tokens : promptTokens ? promptTokens + (completionTokens ?? 0) : 0;
+    const measuredAt = compacted ? compacted.index : statsIndex;
+    const compaction = compactionResume(branch);
 
-    // Use provider-reported numbers as ground truth; fall back to estimation if no stats yet.
-    const realTotal = (promptTokens ?? 0) + (completionTokens ?? 0);
     let estimatedTokens: number;
     let messagesCount: number | undefined;
 
-    // Build a rough breakdown of what's inside promptTokens for display purposes.
+    // Build a rough breakdown of what's inside the prompt for display purposes.
     let systemContent = '';
     let toolNames: string[] = [];
+    // Messages the next request carries: those after the latest summary, plus the summary itself.
+    const live = (compaction ? branch.slice(compaction.keepFrom) : branch).filter(
+      (m) => m.id !== completionMessageId && (m.role === 'user' || (m.role === 'assistant' && m.content.trim() && m.status !== 'error')),
+    );
     if (conversationId) {
       const store = this.store(conversationId);
       const conversation = store.getConversation(conversationId);
@@ -822,14 +1031,10 @@ class ChatOrchestrator {
       }
       if (skills.length > 0) toolNames.push(...skills.map((s) => s.name));
 
-      const history = branchPath(store.listMessages(conversationId), conversation.currentLeafId).filter(
-        (m) => m.id !== completionMessageId && (m.role === 'user' || (m.role === 'assistant' && m.content.trim() && m.status !== 'error')),
-      );
-
       let projectName: string | undefined;
       let projectInstructions: string | undefined;
       let knowledge: string | undefined;
-      const lastUser = [...history].reverse().find((m) => m.role === 'user');
+      const lastUser = [...live].reverse().find((m) => m.role === 'user');
       if (conversation.projectId) {
         try {
           const proj = getProject(conversation.projectId);
@@ -855,12 +1060,12 @@ class ChatOrchestrator {
         extraSections: customize.sections,
       });
 
-      messagesCount = history.length;
+      messagesCount = live.length + (compaction ? 1 : 0);
     } else {
       systemContent = buildSystemPrompt({ modelName: entry.displayName, userName: app.userName, preferences: app.personalPreferences, artifacts: true });
     }
 
-    // Estimate breakdown proportions (for display only — total comes from real stats).
+    // Estimate breakdown proportions (for display only — the total comes from real stats).
     let sysTokens = estimateTokens(systemContent);
     const skillInstructions = (systemContent.match(/<skill>/g) || []).reduce((sum, _m) => sum + 200, 0);
 
@@ -873,8 +1078,7 @@ class ChatOrchestrator {
     let projectTokens = 0;
     if (conversationId) {
       try {
-        const store = this.store(conversationId);
-        const conv = store.getConversation(conversationId);
+        const conv = this.store(conversationId).getConversation(conversationId);
         if (conv?.projectId) {
           const proj = getProject(conv.projectId);
           projectTokens += estimateTokens(`This conversation belongs to the project "${proj.name}".`);
@@ -883,43 +1087,45 @@ class ChatOrchestrator {
       } catch { /* deleted */ }
     }
 
-    let messagesTokens = 0;
-    if (conversationId) {
-      const store = this.store(conversationId);
-      const conv = store.getConversation(conversationId);
-      if (conv?.currentLeafId) {
-        const history = branchPath(store.listMessages(conversationId), conv.currentLeafId).filter(
-          (m) => m.id !== completionMessageId && (m.role === 'user' || (m.role === 'assistant' && m.content.trim() && m.status !== 'error')),
-        );
-        for (const m of history) {
-          messagesTokens += estimateTokens(m.content);
-          if (m.attachments?.length) {
-            for (const a of m.attachments) messagesTokens += a.tokens ?? 0;
-          }
-        }
-      }
+    let messagesTokens = compaction ? summaryTokens(compaction.part.summary) : 0;
+    for (const m of live) {
+      messagesTokens += estimateTokens(m.content);
+      for (const a of m.attachments ?? []) messagesTokens += a.tokens ?? 0;
     }
 
-    const rawBreakdown = sysTokens + toolsTokens + skillsTokens + projectTokens + messagesTokens;
-
-    // If we have real provider stats, scale the breakdown proportionally.
-    if (realTotal > 0 && rawBreakdown > 0) {
-      const ratio = promptTokens! / rawBreakdown;
-      sysTokens = Math.round(sysTokens * ratio);
-      toolsTokens = Math.round(toolsTokens * ratio);
-      skillsTokens = Math.round(skillsTokens * ratio);
-      projectTokens = Math.round(projectTokens * ratio);
-      messagesTokens = Math.round(messagesTokens * ratio);
-      // The latest reply isn't part of the prompt we just scaled to — fold its real
-      // completion tokens into Messages so the breakdown adds up to the real total.
-      if (completionMessageId) {
-        messagesTokens += completionTokens ?? 0;
-        messagesCount = (messagesCount ?? 0) + 1;
-      }
-      estimatedTokens = realTotal;
+    if (measured > 0 && stats?.context) {
+      // The last request recorded what it held (instructions, tool definitions, history): scale those to
+      // the real size, and Messages is whatever is left, including anything said since.
+      const pending = pendingTokens(branch.slice(measuredAt + 1));
+      const system = Math.round(stats.context.system * scale);
+      estimatedTokens = Math.round(measured + pending * scale);
+      toolsTokens = Math.round(stats.context.tools * scale);
+      skillsTokens = Math.min(skillsTokens, system);
+      projectTokens = Math.min(projectTokens, system - skillsTokens);
+      sysTokens = Math.max(0, system - skillsTokens - projectTokens);
+      messagesTokens = Math.max(0, estimatedTokens - sysTokens - toolsTokens - skillsTokens - projectTokens);
     } else {
-      // No stats yet — use our estimates.
-      estimatedTokens = rawBreakdown;
+      const rawBreakdown = sysTokens + toolsTokens + skillsTokens + projectTokens + messagesTokens;
+      // Older replies recorded no breakdown: scale the estimates to the real total.
+      const total = compacted ? compacted.tokens : promptTokens;
+      if (total && rawBreakdown > 0) {
+        const ratio = total / rawBreakdown;
+        sysTokens = Math.round(sysTokens * ratio);
+        toolsTokens = Math.round(toolsTokens * ratio);
+        skillsTokens = Math.round(skillsTokens * ratio);
+        projectTokens = Math.round(projectTokens * ratio);
+        messagesTokens = Math.round(messagesTokens * ratio);
+        // The latest reply isn't part of the prompt we just scaled to, so fold its real
+        // completion tokens into Messages and the breakdown adds up to the real total.
+        if (completionMessageId && !compacted) {
+          messagesTokens += completionTokens ?? 0;
+          messagesCount = (messagesCount ?? 0) + 1;
+        }
+        estimatedTokens = compacted ? total : total + (completionMessageId ? (completionTokens ?? 0) : 0);
+      } else {
+        // No stats yet: use our estimates.
+        estimatedTokens = rawBreakdown;
+      }
     }
 
     const freeTokens = Math.max(0, contextLength - estimatedTokens);

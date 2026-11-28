@@ -61,8 +61,8 @@ export function ModelPicker({ model, compact, preferTools, onSelect }: { model: 
       .filter((g) => g.models.length > 0 || (!q && (g.status.state === 'online' || g.status.kind === 'llamacpp')));
   }, [models, statuses, query, preferTools]);
 
-  const options = model ? thinkingOptions(model.reasoningStyle) : [];
-  const label = model ? thinkingLabel(model.reasoningStyle, thinking) : '';
+  const options = model ? thinkingOptions(model) : [];
+  const label = model ? thinkingLabel(model, thinking) : '';
   const totalModels = models.filter(isChatCapable).length;
 
   return (
@@ -126,7 +126,7 @@ export function ModelPicker({ model, compact, preferTools, onSelect }: { model: 
                   onClick={() => setThinking(o.value)}
                   className={cn(
                     'h-6 rounded-md border border-transparent px-2.5 text-[12.5px] text-muted-foreground hover:text-foreground',
-                    effectiveThinking(model.reasoningStyle, thinking) === o.value && 'border-track-border bg-track-active text-foreground',
+                    effectiveThinking(model, thinking) === o.value && 'border-track-border bg-track-active text-foreground',
                   )}
                 >
                   {o.label}
