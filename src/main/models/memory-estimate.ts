@@ -18,7 +18,9 @@ export interface EstimateInput {
   summary: GgufSummary;
   fileBytes: number;
   mmprojBytes: number;
-  config: Pick<LoadConfig, 'gpuLayers' | 'cacheTypeK' | 'cacheTypeV' | 'moeCpuLayers' | 'kvOffload' | 'useMmproj' | 'mmprojOffload' | 'flashAttention' | 'ubatchSize'>;
+  /** A separate MTP drafter's weights; llama.cpp keeps them on the GPU beside the compute buffers. */
+  drafterBytes?: number;
+  config: Pick<LoadConfig, 'gpuLayers' | 'cacheTypeK' | 'cacheTypeV' | 'moeCpuLayers' | 'kvOffload' | 'useMmproj' | 'mmprojOffload' | 'flashAttention' | 'ubatchSize' | 'mtp' | 'draftMax' | 'draftModelPath'>;
   contextLength: number;
 }
 
@@ -35,20 +37,31 @@ function isSlidingLayer(arch: string, i: number): boolean {
   return false;
 }
 
-export function kvBytesPerLayer(s: GgufSummary, contextLength: number, k: KvCacheType, v: KvCacheType): number[] {
+/**
+ * What a linear-attention layer keeps instead of a KV cache: a fixed size, whatever the context, always f32. A model
+ * that drafts keeps one more copy for each drafted token, to roll back to (matches llama.cpp's "RS buffer").
+ */
+function recurrentStateBytes(s: GgufSummary, draftTokens: number): number {
+  const r = s.recurrent;
+  if (!r) return 0;
+  const state = r.stateSize * r.innerSize;
+  const convolution = Math.max(0, r.convKernel - 1) * (r.innerSize + 2 * r.groupCount * r.stateSize);
+  return 4 * (state + convolution) * (1 + draftTokens);
+}
+
+/** Per layer, the memory the context takes: the KV cache, or a linear layer's state. */
+export function kvBytesPerLayer(s: GgufSummary, contextLength: number, k: KvCacheType, v: KvCacheType, draftTokens = 0): number[] {
   const layers = Math.max(s.blockCount, s.tensorBytes.perLayer.length);
   const keyDim = s.keyLength ?? 128;
   const valueDim = s.valueLength ?? 128;
+  const state = recurrentStateBytes(s, draftTokens);
+  /** Prediction (MTP) layers come after the model's own, and keep no state of their own here. */
+  const ownLayers = layers - (s.mtpLayers ?? 0);
   const out: number[] = [];
   for (let i = 0; i < layers; i++) {
     const kvHeads = s.headCountKvPerLayer?.[i] ?? s.headCountKv ?? 8;
-    if (kvHeads === 0) {
-      out.push(0);
-      continue;
-    }
-    if (s.fullAttentionInterval && (i + 1) % s.fullAttentionInterval !== 0) {
-      // Linear-attention / recurrent layer: small fixed-size state instead of a KV cache.
-      out.push(0);
+    if (kvHeads === 0 || (s.fullAttentionInterval && (i + 1) % s.fullAttentionInterval !== 0)) {
+      out.push(i < ownLayers ? state : 0);
       continue;
     }
     const ctx = s.slidingWindow && isSlidingLayer(s.architecture, i) ? Math.min(contextLength, s.slidingWindow) : contextLength;
@@ -68,7 +81,8 @@ export function estimateMemory(input: EstimateInput, budget: MemoryBudget): Memo
   const nonLayer = haveTensors ? s.tensorBytes.nonLayer : input.fileBytes * 0.08;
   const outputLayer = haveTensors ? s.tensorBytes.outputLayer || nonLayer / 2 : nonLayer / 2;
 
-  const kv = kvBytesPerLayer(s, input.contextLength, cfg.cacheTypeK, cfg.cacheTypeV);
+  const drafting = !!cfg.draftModelPath || (cfg.mtp && (!!s.mtpLayers || !!input.drafterBytes));
+  const kv = kvBytesPerLayer(s, input.contextLength, cfg.cacheTypeK, cfg.cacheTypeV, drafting ? cfg.draftMax ?? 2 : 0);
   const kvBytes = kv.reduce((a, b) => a + b, 0);
 
   const ubatch = cfg.ubatchSize ?? 512;
@@ -81,7 +95,7 @@ export function estimateMemory(input: EstimateInput, budget: MemoryBudget): Memo
   const mmprojBytes = cfg.useMmproj ? input.mmprojBytes : 0;
   const expertsOnCpu = (i: number) => cfg.moeCpuLayers === 'all' || (typeof cfg.moeCpuLayers === 'number' && i < cfg.moeCpuLayers);
   const layerGpuCost = (i: number) => (perLayer[i] ?? 0) - (expertsOnCpu(i) ? experts[i] ?? 0 : 0) + (cfg.kvOffload ? kv[i] ?? 0 : 0);
-  const fixedGpu = computeBytes + (cfg.mmprojOffload ? mmprojBytes : 0);
+  const fixedGpu = computeBytes + (cfg.mmprojOffload ? mmprojBytes : 0) + (input.drafterBytes ?? 0);
 
   let gpuLayers: number;
   if (budget.vramBytes <= 0) gpuLayers = 0;

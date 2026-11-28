@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { gguf, ggufAllShards, parseGGUFQuantLabel, parseGgufShardFilename } from '@huggingface/gguf';
 import type { GgufSummary, ModelSource } from '@shared/types/models';
 import { all, get, run, transaction } from '../db/client';
+import { isMtpDrafterFile } from '../hub/quants';
 import { bus } from '../lib/events';
 import { logger } from '../lib/log';
 import { errorMessage, safeJsonParse } from '../lib/util';
@@ -23,6 +24,8 @@ export interface LocalModel {
   fileName: string;
   shards: string[];
   mmprojPath?: string;
+  /** A separate multi-token prediction drafter (mtp-*.gguf) beside the model. */
+  mtpPath?: string;
   sizeBytes: number;
   mtime: number;
   gguf?: GgufSummary;
@@ -39,6 +42,7 @@ interface Row {
   file_name: string;
   shards: string;
   mmproj_path: string | null;
+  mtp_path: string | null;
   size_bytes: number;
   mtime: number;
   gguf: string | null;
@@ -54,6 +58,7 @@ const toModel = (r: Row): LocalModel => ({
   fileName: r.file_name,
   shards: safeJsonParse<string[]>(r.shards, []),
   mmprojPath: r.mmproj_path ?? undefined,
+  mtpPath: r.mtp_path ?? undefined,
   sizeBytes: r.size_bytes,
   mtime: r.mtime,
   gguf: safeJsonParse<GgufSummary | undefined>(r.gguf, undefined),
@@ -69,7 +74,11 @@ export function quantLabelFromName(fileName: string): string | undefined {
   return /(^|[-_.])UD-/i.test(fileName) && !/^UD-/i.test(label) ? `UD-${label}` : label;
 }
 
-const AUX_FILE = /(^|[-_.])(mmproj|mtp)([-_.]|$)|^mtp-|^mmproj/i;
+/**
+ * Files beside a model that are not one themselves. Only a *leading* "mtp" means a drafter: a name
+ * ending in "-mtp" (Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf) is a full model with its MTP head inside.
+ */
+const AUX_FILE = /(^|[-_.])mmproj([-_.]|$)|^mtp[-_.]|^mmproj/i;
 
 interface Root {
   dir: string;
@@ -147,6 +156,7 @@ class LocalModelIndex {
   private async doScan(): Promise<LocalModel[]> {
     const groups: FoundGroup[] = [];
     const mmprojByDir = new Map<string, string[]>();
+    const mtpByDir = new Map<string, string[]>();
 
     for (const root of this.roots()) {
       const files: string[] = [];
@@ -157,6 +167,12 @@ class LocalModelIndex {
         const dir = dirname(file);
         if (/mmproj/i.test(name)) {
           mmprojByDir.set(dir, [...(mmprojByDir.get(dir) ?? []), file]);
+          continue;
+        }
+        if (isMtpDrafterFile(name)) {
+          // Unsloth repos keep the drafter in an MTP/ folder beside the quants.
+          const owner = /^mtp$/i.test(basename(dir)) ? dirname(dir) : dir;
+          mtpByDir.set(owner, [...(mtpByDir.get(owner) ?? []), file]);
           continue;
         }
         if (AUX_FILE.test(name)) continue;
@@ -209,14 +225,15 @@ class LocalModelIndex {
         seen.add(id);
         const loc = describeLocation(group.root, group.path);
         const mmproj = pickMmproj(mmprojByDir.get(group.dir) ?? []);
+        const mtp = pickMtpDrafter(mtpByDir.get(group.dir) ?? []);
         const prior = previous.get(group.path);
         const current = prior?.gguf_error || (prior?.gguf && safeJsonParse<{ version?: number }>(prior.gguf, {}).version === GGUF_SUMMARY_VERSION);
         const unchanged = prior && prior.size_bytes === group.size && prior.mtime === group.mtime && current;
         run(
-          `INSERT INTO local_models (id, path, source, publisher, repo, file_name, shards, mmproj_path, size_bytes, mtime, gguf, gguf_error, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO local_models (id, path, source, publisher, repo, file_name, shards, mmproj_path, mtp_path, size_bytes, mtime, gguf, gguf_error, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET path = excluded.path, source = excluded.source, publisher = excluded.publisher, repo = excluded.repo,
-             file_name = excluded.file_name, shards = excluded.shards, mmproj_path = excluded.mmproj_path, size_bytes = excluded.size_bytes,
+             file_name = excluded.file_name, shards = excluded.shards, mmproj_path = excluded.mmproj_path, mtp_path = excluded.mtp_path, size_bytes = excluded.size_bytes,
              mtime = excluded.mtime, gguf = excluded.gguf, gguf_error = excluded.gguf_error, updated_at = excluded.updated_at`,
           id,
           group.path,
@@ -226,6 +243,7 @@ class LocalModelIndex {
           basename(group.path),
           JSON.stringify(group.shards),
           mmproj,
+          mtp,
           group.size,
           group.mtime,
           unchanged ? prior.gguf : null,
@@ -265,9 +283,16 @@ class LocalModelIndex {
     for (const shard of model.shards) await rm(shard, { force: true });
     const siblings = this.list().filter((m) => m.id !== id && m.mmprojPath === model.mmprojPath);
     if (model.mmprojPath && siblings.length === 0) await rm(model.mmprojPath, { force: true });
+    const drafterShared = this.list().some((m) => m.id !== id && m.mtpPath === model.mtpPath);
+    if (model.mtpPath && !drafterShared) await rm(model.mtpPath, { force: true });
     run('DELETE FROM local_models WHERE id = ?', id);
     bus.emit('models:changed', { reason: 'delete' });
   }
+}
+
+/** Repos ship one drafter; if a folder holds several, keep the choice stable between scans. */
+function pickMtpDrafter(files: string[]): string | null {
+  return [...files].sort()[0] ?? null;
 }
 
 /** Prefer an F16 projector, then the smallest name (usually Q8_0). */
@@ -286,14 +311,14 @@ export async function inspectLocalGguf(path: string, sharded: boolean): Promise<
       const out = await ggufAllShards(path, { allowLocalFile: true });
       const shards: ParsedShard[] = out.shards.map((s) => ({
         metadata: s.metadata as unknown as Record<string, unknown>,
-        tensorInfos: s.tensorInfos.map((t) => ({ name: t.name, shape: t.shape, dtype: t.dtype })),
+        tensorInfos: s.tensorInfos.map((t) => ({ name: t.name, shape: t.shape, dtype: t.dtype, offset: t.offset })),
       }));
       return { summary: summarizeGguf(shards, out.parameterCount) };
     }
     const out = await gguf(path, { allowLocalFile: true, computeParametersCount: true });
     return {
       summary: summarizeGguf(
-        [{ metadata: out.metadata as unknown as Record<string, unknown>, tensorInfos: out.tensorInfos.map((t) => ({ name: t.name, shape: t.shape, dtype: t.dtype })) }],
+        [{ metadata: out.metadata as unknown as Record<string, unknown>, tensorInfos: out.tensorInfos.map((t) => ({ name: t.name, shape: t.shape, dtype: t.dtype, offset: t.offset })) }],
         out.parameterCount,
       ),
     };

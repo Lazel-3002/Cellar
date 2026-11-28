@@ -305,6 +305,17 @@ export function bestRuntime(runtimes: RuntimeInfo[]): RuntimeInfo | null {
   })[0];
 }
 
+/** PrismML's ternary packings (Bonsai). Only their llama.cpp fork reads them. */
+const PRISM_ONLY_FILE = /(^|[-_.])(PTQ1_0|PQ2_0)([-_.]|$)/i;
+/** The fork reports an ordinary llama.cpp version, so it is recognised by its folder name (prism-b12232-…). */
+const isPrismRuntime = (r: RuntimeInfo) => /prism/i.test(r.dir);
+
+/** The runtime that can read a model file: the active one, unless the file needs the PrismML fork and one is installed. */
+export function runtimeForModel(runtimes: RuntimeInfo[], active: RuntimeInfo | null, fileName: string): RuntimeInfo | null {
+  if (!PRISM_ONLY_FILE.test(fileName) || (active && isPrismRuntime(active))) return active;
+  return bestRuntime(runtimes.filter(isPrismRuntime)) ?? active;
+}
+
 async function findServerDir(root: string, depth: number): Promise<string | null> {
   if (existsSync(join(root, SERVER_EXE))) return root;
   if (depth <= 0) return null;

@@ -86,6 +86,9 @@ export function failureHint(info: LoadInfo): string | undefined {
   if (info.error && /unknown model architecture|unsupported model/i.test(info.error)) {
     return 'This llama.cpp build does not support the model architecture. Update the runtime in Settings → Engines & runtimes.';
   }
+  if (info.error && /check_tensor_dims: tensor '[^']+' not found/i.test(info.error)) {
+    return 'This GGUF\'s tensor layout does not match this llama.cpp build. Looped-layer models such as Unsloth\'s Inkling-2-Mini (architecture inkling2) store 24 layers of weights and need Unsloth\'s llama.cpp fork (build b12588-mix-c0c3de8 or newer) added under Settings → Engines & runtimes. Mainline builds need the Mainline_Support files from the same repo instead.';
+  }
   if (info.error && /llama_model_loader: failed to load model/i.test(info.error)) {
     return 'This GGUF may use a non-standard tensor or quantization format (common with vendor-specific low-bit/ternary quants) that this llama.cpp build can\'t read. Check the model card for a required custom llama.cpp fork and add it as a runtime in Settings → Engines & runtimes, or download a different quant of the same model.';
   }

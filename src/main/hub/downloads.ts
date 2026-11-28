@@ -12,7 +12,7 @@ import type { OllamaProvider } from '../providers/ollama';
 import { providers } from '../providers/registry';
 import { settings } from '../services/settings';
 import { hfHeaders, repoWithFiles, resolveUrl } from './hf-api';
-import { preferredMmproj } from './quants';
+import { preferredMmproj, preferredMtpDrafter } from './quants';
 
 const log = logger('downloads');
 
@@ -106,6 +106,9 @@ class DownloadManager {
       destDir = join(settings.get().modelsDir, detail.author, detail.name);
       const projector = input.includeMmproj ? preferredMmproj(detail.mmproj) : undefined;
       if (projector) files.push({ path: projector.path, sizeBytes: projector.size, receivedBytes: 0, sha256: projector.sha256, done: false });
+      // A separate multi-token prediction drafter is small and makes replies faster, so it comes along.
+      const drafter = preferredMtpDrafter(detail.otherFiles);
+      if (drafter) files.push({ path: drafter.path, sizeBytes: drafter.size, receivedBytes: 0, sha256: drafter.sha256, done: false });
     }
 
     const job: DownloadJob = {

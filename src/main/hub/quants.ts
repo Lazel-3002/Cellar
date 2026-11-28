@@ -11,6 +11,11 @@ export function isMmprojFile(path: string): boolean {
   return /mmproj/i.test(basename(path));
 }
 
+/** A separate multi-token prediction drafter shipped beside the model (Gemma 4's mtp-*.gguf). */
+export function isMtpDrafterFile(path: string): boolean {
+  return /^mtp[-_].*\.gguf$/i.test(basename(path));
+}
+
 export function isAuxiliaryGguf(path: string): boolean {
   const name = basename(path);
   return /^mtp[-_]/i.test(name) || /(^|\/)MTP\//i.test(path) || /imatrix/i.test(name);
@@ -92,6 +97,11 @@ export function groupQuantFiles(files: HfFile[]): GroupedRepoFiles {
   quants.sort((a, b) => a.bits - b.bits || a.sizeBytes - b.sizeBytes);
   mmproj.sort((a, b) => a.size - b.size);
   return { quants, mmproj, other };
+}
+
+/** Choose the MTP drafter to download alongside a quant: the smallest, since it only guesses tokens. */
+export function preferredMtpDrafter(files: HfFile[]): HfFile | undefined {
+  return files.filter((f) => isMtpDrafterFile(f.path)).sort((a, b) => a.size - b.size)[0];
 }
 
 /** Choose the projector to download alongside a quant: prefer F16, then the smallest. */
