@@ -1,0 +1,1 @@
+Cellar CoWork has web search but Chat doesn't even have basic thing like web search. there should be commands added like /toolls it gives list of tool the model has acces etc.

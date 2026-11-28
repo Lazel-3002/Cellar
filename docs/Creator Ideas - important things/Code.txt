@@ -1,0 +1,99 @@
+ai should be able to see the Error Logs after writing a code like 
+"[{
+	"resource": "/C:/Users/w11/Documents/Cellar_test/physics_simulator.py",
+	"owner": "Pylance2",
+	"severity": 8,
+	"message": "Invalid character \"\\u5c\" in token",
+	"source": "Pylance",
+	"startLineNumber": 1,
+	"startColumn": 1,
+	"endLineNumber": 1,
+	"endColumn": 7,
+	"modelVersionId": 1,
+	"origin": "extHost1"
+},{
+	"resource": "/C:/Users/w11/Documents/Cellar_test/physics_simulator.py",
+	"owner": "Pylance2",
+	"severity": 8,
+	"message": "Invalid character \"\\u5c\" in token",
+	"source": "Pylance",
+	"startLineNumber": 55,
+	"startColumn": 9,
+	"endLineNumber": 55,
+	"endColumn": 22,
+	"modelVersionId": 1,
+	"origin": "extHost1"
+},{
+	"resource": "/C:/Users/w11/Documents/Cellar_test/physics_simulator.py",
+	"owner": "Pylance2",
+	"severity": 8,
+	"message": "Invalid character \"\\u5c\" in token",
+	"source": "Pylance",
+	"startLineNumber": 58,
+	"startColumn": 9,
+	"endLineNumber": 58,
+	"endColumn": 22,
+	"modelVersionId": 1,
+	"origin": "extHost1"
+},{
+	"resource": "/C:/Users/w11/Documents/Cellar_test/physics_simulator.py",
+	"owner": "Pylance2",
+	"severity": 8,
+	"message": "Invalid character \"\\u5c\" in token",
+	"source": "Pylance",
+	"startLineNumber": 81,
+	"startColumn": 9,
+	"endLineNumber": 81,
+	"endColumn": 22,
+	"modelVersionId": 1,
+	"origin": "extHost1"
+},{
+	"resource": "/C:/Users/w11/Documents/Cellar_test/physics_simulator.py",
+	"owner": "Pylance2",
+	"severity": 8,
+	"message": "Invalid character \"\\u5c\" in token",
+	"source": "Pylance",
+	"startLineNumber": 84,
+	"startColumn": 9,
+	"endLineNumber": 84,
+	"endColumn": 22,
+	"modelVersionId": 1,
+	"origin": "extHost1"
+},{
+	"resource": "/C:/Users/w11/Documents/Cellar_test/physics_simulator.py",
+	"owner": "Pylance2",
+	"severity": 8,
+	"message": "Unexpected EOF",
+	"source": "Pylance",
+	"startLineNumber": 200,
+	"startColumn": 1,
+	"endLineNumber": 200,
+	"endColumn": 9,
+	"modelVersionId": 1,
+	"origin": "extHost1"
+},{
+	"resource": "/C:/Users/w11/Documents/Cellar_test/physics_simulator.py",
+	"owner": "Pylance2",
+	"code": {
+		"value": "reportMissingImports",
+		"target": {
+			"$mid": 1,
+			"path": "/microsoft/pylance-release/blob/main/docs/diagnostics/reportMissingImports.md",
+			"scheme": "https",
+			"authority": "github.com"
+		}
+	},
+	"severity": 4,
+	"message": "Import \"numpy\" could not be resolved",
+	"source": "Pylance",
+	"startLineNumber": 2,
+	"startColumn": 8,
+	"endLineNumber": 2,
+	"endColumn": 13,
+	"modelVersionId": 1,
+	"origin": "extHost1"
+}]"
+
+
+or just like
+Invalid character "\u5c" in token [ln 1 Col 1]
