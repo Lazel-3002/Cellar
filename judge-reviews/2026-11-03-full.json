@@ -1,0 +1,96 @@
+{
+  "project": {
+    "name": "Cellar",
+    "type": "app",
+    "one_liner": "A Claude Desktop-style Electron app for local models: Chat, Cowork, Code, Design, Math, Study, Image, Computer use, Voice anywhere and a Benchmark, all on one RTX 5060.",
+    "reviewed_how": "Personal-use review: one owner on one Windows PC with an RTX 5060 8GB. Read the README, all of ROADMAP.md (every 'known gaps' section), last month's review and log, and the working tree at 3ccf6a9 plus 70 uncommitted files (+2497/-445). Ran `npm run typecheck` (clean) and `vitest run` (588 passed, 6 failed). Grepped for backup, remote access, KV-cache saving and the dead module from last time. Looked at the e2e screenshot list from 11 Oct. I did not launch the app or load a model, because that starts GPU work.",
+    "confidence": "medium",
+    "confidence_note": "Code, docs and tests support a solid picture of what exists. How it feels in daily use comes from the roadmap's own notes, not from my hands on it."
+  },
+  "overall": {
+    "score": 7.0,
+    "headline_verdict": "As a personal tool this is already better than anything you could install for your exact setup. The risk is no longer missing features. It is that six weeks of work (M10, M11 and M13) is unreleased and 70 files are uncommitted, while nothing protects your own data. The score is up from 5.8 because the lens changed: first-run and sprawl matter much less when the only user built it. None of last review's five concrete issues were fixed.",
+    "is_it_good": "Yes. Voice anywhere, Computer use with risk prompts, Study beside a PDF and the llama.cpp load control are things paid tools don't give you locally on 8 GB of VRAM.",
+    "will_people_enjoy": "You will, on the days it is stable. Every new milestone adds surface you also have to keep working.",
+    "roast": "Thirteen milestones, three released, zero backups: a mansion with no fire insurance."
+  },
+  "aspects": [
+    {"name": "Fit for your own workflow", "score": 9, "why": "It is built around your machine: MoE-spill and MTP tuning for Qwen3.6-35B, Turkish-aware clean-up in Voice anywhere (Right Alt left alone for AltGr, doubled words kept), and a benchmark of your own models on your own GPU."},
+    {"name": "Core chat and agent loop", "score": 7, "why": "Chat, Cowork and Code share one runner with approvals, undo and git. Gaps you will feel: `run_command` output is shown only when the command ends, there is no background mode, and tasks have no retry or edit branching."},
+    {"name": "Daily reliability", "score": 6, "why": "Typecheck is clean and 588 tests pass, but the roadmap lists 'small models wander: 2 steps or 12', a VAE decode that OOMs and retries at 1024², and Edit/Ask in Voice anywhere not yet run with a real model."},
+    {"name": "Data safety", "score": 3, "why": "Conversations, memory, voice history, Study notes and Design files live in one local SQLite file plus folders, and nothing in `src/` backs them up. 'backup' appears only in a benchmark prompt and the settings search list. 70 changed files (+2497 lines) sit uncommitted on master."},
+    {"name": "Reach (using it away from the desk)", "score": 3, "why": "Every server binds to 127.0.0.1 (`llamacpp/args.ts:91`). There is no way to use your 35B model from your phone or laptop, and other tools can't use Cellar's loaded model as an OpenAI endpoint."},
+    {"name": "Speed and GPU handling", "score": 8, "why": "A GPU gate between image and chat models, CPU-only models that no longer evict the chat model, a warm whisper-server (text in 1.0–1.4 s after release), and measured, tuned llama.cpp settings."},
+    {"name": "Feature focus", "score": 5, "why": "For one user, breadth is fine, but 21 pages and 30 main-process areas means every llama.cpp or Electron update can break something you haven't opened in weeks. Design has two half-built features from the 18 Sep session, and M12 Benchmark is marked 'planned' while code and results exist."},
+    {"name": "Release hygiene", "score": 4, "why": "The last installer is 8.0.0 (23 Sep). M10, M11 and M13 run only from a dev build, so the app you use every day is not the app in `release/`."},
+    {"name": "Code health", "score": 6, "why": "Strict TypeScript passes. `SettingsPage.tsx` is 1928 lines, and `agent/tools/background.ts` is still never imported. `tests/unit/memory-real-provider.test.ts` still fails 6 tests without Ollama running, which trains you to ignore red."},
+    {"name": "Honesty of docs", "score": 7, "why": "The roadmap is unusually candid: it records bugs, user quotes and lessons from smoke runs. It drifts in places: M12 is 'planned', and CELLAR.md and SESSION-SUMMARY.txt describe older states."}
+  ],
+  "judges": [
+    {"name": "The Daily Driver", "lens": "Does it start fast, stay up and not lose my stuff, every single day?", "score": 6, "verdict": "I love it on a good day. The uncommitted work and the missing backup make me nervous every day.", "loved": ["Voice anywhere's 'one chat' fix, which keeps chats from filling up with junk", "Esc actually stops computer use now"], "hated": ["Running unreleased features from a dev build", "One corrupt SQLite file would take months of chats with it"], "quote": "The best feature is the one still there tomorrow.", "comes_back": "yes"},
+    {"name": "The Local-LLM Tinkerer", "lens": "Squeezing tok/s and context out of 8 GB of VRAM", "score": 9, "verdict": "This is the most hardware-honest local app I've seen: it knows about Blackwell PTX JIT, MoE spill and the VAE OOM.", "loved": ["LM Studio-grade load control", "Benchmark that runs on your own box", "CPU-only models no longer count against the loaded-model limit"], "hated": ["No saving or restoring of KV-cache slots, so long Study and Code contexts get re-processed after every reload"], "quote": "Somebody actually read the llama.cpp flags.", "comes_back": "yes"},
+    {"name": "The Paranoid Sysadmin", "lens": "Blast radius, recovery and supply chain", "score": 5, "verdict": "The safety design is good (risk labels, UIPI, clipboard history exclusion, permission policy), but there's no recovery story.", "loved": ["Deny-by-default permission policy for browser tabs", "Passwords refused before dictation pastes"], "hated": ["No backups", "An unsigned, locally compiled keyboard hook", "Six weeks of features with no tagged build to roll back to"], "quote": "You built an airbag and forgot the seatbelt.", "comes_back": "maybe"},
+    {"name": "The Minimalist", "lens": "Would I use most of this?", "score": 5, "verdict": "Chat, Code and Voice anywhere are a great app. Playground, Math, Study, Design and Image are five more apps sharing one sidebar.", "loved": ["Ctrl+Win dictation into any app is a better product than the main window"], "hated": ["Design has 8 planned features, 2 of them abandoned mid-plan", "Settings is 1928 lines"], "quote": "Which three pages did you open this week? Those are your app.", "comes_back": "yes"},
+    {"name": "The Away-From-Desk User", "lens": "Using my models from my phone, laptop or other tools", "score": 3, "verdict": "Everything stops at the edge of this PC.", "loved": ["Scheduled tasks that wake the PC through Task Scheduler"], "hated": ["127.0.0.1 only", "No mobile view and no API pass-through", "Reminders only show up on the desktop"], "quote": "My 35B model is at home and I'm on the bus.", "comes_back": "no"}
+  ],
+  "ai_slop": {
+    "score": 3,
+    "verdict": "Clearly not slop in substance. The behavior is full of hard-won specifics. The only generic part is the look, which is deliberately sampled from Claude Desktop.",
+    "signals": [
+      {"signal": "Borrowed visual identity", "evidence": "The README and roadmap state the goal is '1:1 like Claude Desktop'. Last review found the palette is sampled from it.", "severity": "low"}
+    ],
+    "human_touches": ["Turkish keyboard and language handling", "AutoHotkey's MenuMaskKey trick so Win doesn't open Start", "Fixes driven by your own quotes ('my chats are filled with random BS')"],
+    "fixes": ["For personal use, leave the look alone. It doesn't matter."]
+  },
+  "user_journey": [
+    {"when": "Morning, app opens", "thought": "Is the model I left loaded still there? Did the update break anything?", "feeling": "Usually fine, as long as the dev build still runs", "leave_risk": "low"},
+    {"when": "Ctrl+Win dictation in another app", "thought": "This is magic, and faster than typing in Turkish", "feeling": "Delight", "leave_risk": "low"},
+    {"when": "A long Code task", "thought": "Did it hang or is `npm install` still running? I can't see any output.", "feeling": "Uncertain", "leave_risk": "medium"},
+    {"when": "Reopening a long Study or Code chat after a model reload", "thought": "Why is it reprocessing 30k tokens again?", "feeling": "Waiting", "leave_risk": "medium"},
+    {"when": "Away from the PC", "thought": "I wish I could ask my local model from my phone", "feeling": "Locked out", "leave_risk": "high"}
+  ],
+  "quit_reasons": [
+    {"reason": "Something breaks and the fix tangles with uncommitted work", "likelihood": "medium", "who": "You", "detail": "70 files on master. A bad llama.cpp or Electron bump plus a messy tree makes a quick rollback hard."},
+    {"reason": "Data loss", "likelihood": "low", "who": "You", "detail": "Low chance, very high cost: a disk failure or bad migration (schema is at 16+) with no copy."},
+    {"reason": "Maintenance fatigue", "likelihood": "medium", "who": "You", "detail": "Each new upstream release (sd.cpp, whisper, llama.cpp) touches several modules, and you end up fixing instead of using."}
+  ],
+  "pre_mortem": [
+    "A migration in the uncommitted work runs on the real database, a bug drops a column, and there is no backup. Months of chats and Study notes are gone.",
+    "M14 starts before M10–M13 ship. Three months later the dev build is the only working copy and `release/` is a museum.",
+    "A llama.cpp update changes a flag. Image, Benchmark and Chat each break in different ways, and you switch back to LM Studio 'just for now'."
+  ],
+  "strengths": [
+    {"point": "Voice anywhere", "why": "A local VoiceOS with three hotkeys, point-and-ask, and computer use. It's the most 'I use this every day' feature, so protect it."},
+    {"point": "Hardware-aware model handling", "why": "The GPU gate, CPU-only exceptions and tuned flags turn 8 GB into a usable 35B setup."},
+    {"point": "Safety in agents", "why": "Risk prompts, undo, password-field refusal and the permission policy make it safe to give agents real control."},
+    {"point": "An honest roadmap", "why": "Known gaps are written down, so you always know where the bodies are buried."}
+  ],
+  "harsh_truths": [
+    "You're building faster than you're shipping. Three built milestones are not in any installer.",
+    "The test suite has been red in the same 6 tests for a month. A suite that is always red tells you nothing.",
+    "Last review's cheap fixes (skip the Ollama tests, delete the dead module) take ten minutes each, and they still aren't done.",
+    "The app most likely to make you happiest is the one with the fewest pages you don't open."
+  ],
+  "alternatives": [
+    {"name": "LM Studio", "they_win": "Polished model management, an OpenAI-compatible server with LAN access, and it rarely breaks", "you_win": "Agents, Code, Voice anywhere, Study, Computer use, and your own tuning"},
+    {"name": "Open WebUI", "they_win": "Works from a phone or another PC over the network, multi-user, built-in backups and export", "you_win": "Native desktop integration, computer use, voice hotkeys and llama.cpp control"},
+    {"name": "Claude Desktop", "they_win": "Much stronger models and zero maintenance", "you_win": "Private, offline, free, and tuned for Turkish and your hardware"}
+  ],
+  "improvements": [
+    {"title": "Commit and release what's built", "impact": "high", "effort": "low", "detail": "Commit the 70 files in themed commits, then cut 9.0.0 with M10, M11 and M13 so the installed app matches what you use. No new features until it's out."},
+    {"title": "Automatic backups", "impact": "high", "effort": "low", "detail": "On startup, at most daily, run SQLite `VACUUM INTO` to `~/.cellar/backups/cellar-YYYY-MM-DD.db` and keep 14 copies. Always do it before running a migration. Add a 'Restore' button in Settings."},
+    {"title": "Use it from your phone (LAN / Tailscale)", "impact": "high", "effort": "medium", "detail": "Add an opt-in 'Remote access' setting: a token-protected OpenAI-compatible proxy plus a slim mobile chat page, bound to the LAN or Tailscale interface. It also lets other tools (VS Code, Obsidian) use whatever model Cellar has loaded."},
+    {"title": "Make tests green", "impact": "medium", "effort": "low", "detail": "Use `describe.skipIf(!ollamaUp)` in memory-real-provider.test.ts, and delete `agent/tools/background.ts` or wire it up."},
+    {"title": "Stream command output and allow background commands", "impact": "medium", "effort": "medium", "detail": "Stream `run_command` stdout into the transcript, and add a `background: true` option with `read_output`, so long installs and dev servers stop looking like a hang."},
+    {"title": "Save and restore KV cache for long chats", "impact": "medium", "effort": "medium", "detail": "Use llama-server's `--slot-save-path` with `/slots?action=save|restore` per conversation, so reopening a 30k-token Study or Code session doesn't re-process the prompt."},
+    {"title": "Prune or park what you don't use", "impact": "medium", "effort": "low", "detail": "Check which pages you opened in the last month and hide the rest behind a 'Labs' toggle. Finish or drop Design's two half-built features from the 18 Sep plan."},
+    {"title": "Global search across everything", "impact": "medium", "effort": "medium", "detail": "One Ctrl+K search across chats, tasks, Study notes and voice history, reusing FTS5."},
+    {"title": "Split SettingsPage.tsx", "impact": "low", "effort": "medium", "detail": "At 1928 lines it slows every settings change. Split it into one file per section."}
+  ],
+  "final": {
+    "summary": "For the one person it's built for, Cellar is excellent and personal in a way no off-the-shelf tool is. What it's missing isn't another milestone. It needs the boring safety net (commit, release, back up, green tests) and a way to reach your models when you're not at the desk.",
+    "would_recommend": true,
+    "one_fix": "This week: commit the working tree, ship 9.0.0, and add a daily `VACUUM INTO` backup that also runs before every migration. It protects everything you've already built.",
+    "retention": {"day1": "Certain", "day7": "Certain", "day30": "High, as long as maintenance stays smaller than use"}
+  }
+}

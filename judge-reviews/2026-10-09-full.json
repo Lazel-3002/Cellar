@@ -1,0 +1,381 @@
+{
+  "project": {
+    "name": "Cellar",
+    "type": "app",
+    "one_liner": "A Claude Desktop-style Windows app for running local models, with chat, a folder agent (Cowork), a coding agent (Code), and Design, Math, Study, Image, Playground and Benchmark.",
+    "reviewed_how": "Read README, CELLAR.md, package.json, docs/ROADMAP.md (the status table and the M12 section), docs/NEXT_IMPROVEMENTS.md, the Creator Ideas notes and the graphify report. Ran npm run typecheck (both projects: passes) and npx vitest run (523 of 529 pass; the 6 failures need Ollama on localhost:11434, which is not running). Viewed five screenshots from the 25 Sep e2e run in test-results/ (Chat home, Cowork home, Design, Math, Code home). Searched and read the source for Electron security settings, empty states, accessibility attributes, dead code and text colours, and computed WCAG contrast from the palette in globals.css. Reviewed the working tree at commit 3ccf6a9 with 27 uncommitted changes. Did not launch the app: it is a single-instance Electron app that may already be running, and a launch needs the user's go-ahead.",
+    "confidence": "medium",
+    "confidence_note": "Strong evidence for code, tests and docs. The screenshots are two weeks old and came from a mock-data run, so visual scores rest on them plus the CSS. The first-run journey is inferred from code, not clicked through. A live first-run pass would most change the user_journey and time-to-value scores."
+  },
+  "overall": {
+    "score": 5.8,
+    "headline_verdict": "A deeper and more carefully engineered local-model app than its size suggests, and the core chat works once a model is loaded. It is not yet something a stranger can start with: the first run ends at 'No models yet', about a dozen sidebar destinations compete for attention, and the look is largely borrowed from Claude Desktop. This is the first full review, so there is no earlier score to compare against.",
+    "is_it_good": "The engineering is good: sandboxed windows, validated IPC, path containment, a clean typecheck, 523 of 529 unit tests passing, and one TODO in 73k lines. The product is good for one kind of person: someone on Windows with an NVIDIA card who already runs GGUFs and wants agents, Design, Math and tuning in one place. For everyone else it is a very capable suite that has not yet decided what it is for.",
+    "will_people_enjoy": "Anyone who gets past setup will enjoy the Math figures, the Design inspector and the load settings. Most people never get past the empty model picker. The few who stay hit the same question by day two: which of these many things is the one I came for?",
+    "roast": "It has a tutor that draws the unit circle, a benchmark that grades models on its own bugs, and a front door that says 'No models yet' to anyone who has not already done the homework."
+  },
+  "aspects": [
+    {
+      "name": "Core value (local chat, models stay on the machine)",
+      "score": 7,
+      "why": "Once a model is loaded, chat streams Markdown with collapsible thinking, retry and branches, tok/s and a context meter (README and the 25 Sep chat screenshots). Models and chats stay on the machine in SQLite; web search and connectors still go online."
+    },
+    {
+      "name": "Time to value (first run)",
+      "score": 4,
+      "why": "The first screen reads 'Ready when you are' above a box that cannot answer yet. The model picker says 'No models yet' (ModelPicker.tsx:72). The README lists three manual first-launch steps: install an engine in Settings, download a GGUF in Discover, then chat. I found no onboarding or first-run flow in the renderer."
+    },
+    {
+      "name": "Feature focus",
+      "score": 4,
+      "why": "About a dozen sidebar destinations sit beside the Chat, Cowork and Code modes, and most of them are products in their own right: Design, Math, Study, Image, Playground, Scheduled and Benchmark, with SettingsPage.tsx at 1,390 lines. The breadth is impressive; the focus is missing."
+    },
+    {
+      "name": "Visual design",
+      "score": 6,
+      "why": "The cream and dark palettes are restrained and consistent. The serif headline and Source Serif chat font give the app a voice, and the Design inspector looks like a real tool. Held back by 9 to 11px type used in 134 places and an Inter UI face that is the default choice."
+    },
+    {
+      "name": "UX clarity and flow",
+      "score": 5,
+      "why": "Main flows are reachable and empty states name a next step. But the title bar is icon-only with no visible labels (menu, sidebar, search, back, forward, Chat and Code), and the mode switch appears twice, in the title bar and again in the composer."
+    },
+    {
+      "name": "Originality and identity",
+      "score": 4,
+      "why": "The stated goal is to behave almost one-to-one like Claude Desktop, and theme comments say the dark palette was sampled from Claude Desktop's screenshot. What belongs to Cellar alone is the Math figures, the Benchmark built from Cellar's own bug history and the vault-arch mark."
+    },
+    {
+      "name": "Error handling and empty states",
+      "score": 7,
+      "why": "Empty states name the next action (ModelsPage.tsx:209). Tool errors go back to the model as readable zod messages, the agent stops after 4 identical calls, and the Math solver shows its steps. Blemishes: the real-provider tests fail without Ollama, and node-pty prints an AttachConsole trace in a non-console shell."
+    },
+    {
+      "name": "Trust, safety and reliability",
+      "score": 8,
+      "why": "The main window has sandbox, context isolation and nodeIntegration off (window.ts:100-107), and so do the browser and computer-use overlay windows. IPC inputs are validated with zod in 30 main-process files. Keys go through safeStorage (lib/secrets.ts). Cowork rejects reserved Windows names and links that escape the folder (agent/workspace.ts). Risky actions ask first."
+    },
+    {
+      "name": "Code quality and maintainability",
+      "score": 6,
+      "why": "Both typecheck projects pass; there is 1 TODO and 2 explicit any in 73k lines, and 529 unit tests. Against that: several files pass 1,000 lines (SettingsPage 1,390, runner.ts 1,088), and src/main/agent/tools/background.ts exports four functions that nothing calls."
+    },
+    {
+      "name": "Accessibility",
+      "score": 4,
+      "why": "There are 104 aria attributes and 8 focus-visible rules, which is more care than most desktop apps show. But text-faint is about 2:1 on cream and 2.1:1 on black, brand orange as text is 2.96:1 on cream, there is no prefers-reduced-motion rule, and 9 to 11px type appears 134 times."
+    },
+    {
+      "name": "Speed and performance",
+      "score": 7,
+      "why": "The creator's own measurements are specific: multi-token prediction took Qwen3.6-35B-A3B-MTP from 39.7 to 49.9 tok/s at the same 94% score, and Strata runs 24 to 32 tok/s on an 8 GB card (ROADMAP). The app also has a GGUF-header memory estimate, one llama-server per model, and idle unload. I did not measure speed myself."
+    },
+    {
+      "name": "Honesty of status and docs",
+      "score": 5,
+      "why": "The docs are detailed and often candid, but they drift. NEXT_IMPROVEMENTS.md opens by admitting that several items it calls shipped are not in the source; I confirmed that for eight names it lists. The ROADMAP status table still shows M12 Benchmark as Planned while its section records full results. The ROADMAP runs 1,087 lines."
+    }
+  ],
+  "judges": [
+    {
+      "name": "Rafael, the Everyday User",
+      "lens": "Not technical. Wants the job done with no learning curve.",
+      "score": 3,
+      "verdict": "The first screen was friendly, and then it asked me to go and get a brain from somewhere else. To get going I'd need to know what an engine is and why the model has to be one specific file. I'd have tried for ten minutes and gone back to the thing I already use.",
+      "loved": [
+        "The first screen is calm and has one box to type in",
+        "The empty states say what to do next, at least on the Models page"
+      ],
+      "hated": [
+        "Nothing walks me from an empty model picker to a first answer",
+        "The title bar icons have no labels, so I had to guess which one was search"
+      ],
+      "quote": "The box is ready when I am. The model is not, and nobody tells me how to get one.",
+      "comes_back": "no"
+    },
+    {
+      "name": "Tomas, the Power User",
+      "lens": "Runs local models every day. Wants control, numbers and no black boxes.",
+      "score": 7.5,
+      "verdict": "This is the first local app where the load settings are the product rather than a hidden menu. The VRAM estimate reads the GGUF header, multi-token prediction is a switch I can see, and the thinking levels match what the model actually does. I still want the sampling knobs to reach custom servers.",
+      "loved": [
+        "Load settings cover context, GPU offload, KV cache, MoE experts on the CPU and draft models",
+        "A VRAM estimate computed from the GGUF header before I load anything",
+        "Thinking levels that match the model: Off, Low, Medium and High for Strata"
+      ],
+      "hated": [
+        "Top-k, min-p and repeat penalty are not sent to custom connections, so my usual sampling setup does not carry over",
+        "Shell and computer-use tools assume Windows PowerShell, so the app is no use on any other machine I own"
+      ],
+      "quote": "It tells me what will fit before I try, and the thinking switch finally does what the model does.",
+      "comes_back": "yes"
+    },
+    {
+      "name": "Ines, the Product Designer",
+      "lens": "Hierarchy, density, consistency and edge states",
+      "score": 5,
+      "verdict": "The bones are good. The Design editor is a real tool, the inspector is tidy, and the serif headline is the one moment of personality on the front door. But the palette is on loan from Claude Desktop, the grey secondary text disappears on cream, and much of the interface is set at 11px.",
+      "loved": [
+        "The serif headline against the sans UI makes the front door feel like a place",
+        "The Design inspector and layers panel look like a professional tool",
+        "The Math figure has labelled axes, numbered steps and a highlighted answer"
+      ],
+      "hated": [
+        "Secondary text in the faint grey is about 2:1 on cream and on black",
+        "134 uses of 9 to 11px type make the dense panels hard to scan",
+        "The Cowork starter chips could sit on any product's home screen"
+      ],
+      "quote": "Competent pixels, a borrowed palette, and a grey that disappears on cream.",
+      "comes_back": "maybe"
+    },
+    {
+      "name": "Priya, the Engineer",
+      "lens": "Reliability, security, performance, and whether the foundations will hold",
+      "score": 7,
+      "verdict": "The foundations are better than the front door deserves. Sandboxed windows with context isolation, zod on the IPC boundary, a path guard in Cowork that handles reserved names and links, keys in safeStorage, and a typecheck that passes. Against that: the suite is red on any machine without Ollama, runner.ts is 1,088 lines, and one tool module is never imported.",
+      "loved": [
+        "Main window: sandbox on, context isolation on, nodeIntegration off, webview tag off",
+        "Zod validation in 30 main-process files",
+        "Cowork's Workspace refuses reserved Windows names and checks links and junctions"
+      ],
+      "hated": [
+        "Six unit tests fail without Ollama and nothing skips them",
+        "src/main/agent/tools/background.ts is complete and unused, so run_command cannot run long jobs",
+        "runner.ts is 1,088 lines and SettingsPage.tsx is 1,390"
+      ],
+      "quote": "The foundations are sturdier than the front door, which is the right way round.",
+      "comes_back": "yes"
+    },
+    {
+      "name": "Sloane, the Skeptical Buyer",
+      "lens": "Why switch from what I already use? Differentiation, trust, value.",
+      "score": 4,
+      "verdict": "It does eight jobs in one window and I can see why that appeals. But I would switch for none of them alone. For chat I'd keep the app I have, for coding I'd keep my editor, and the design and study tools are good enough to try but not to rely on. The Windows and NVIDIA focus narrows who can even try it.",
+      "loved": [
+        "One local app for chat, a folder agent, a coding agent, Design, Math and Study",
+        "A benchmark that grades models on tasks taken from the app's own history"
+      ],
+      "hated": [
+        "About a dozen sidebar destinations: it reads as a suite, not a product",
+        "Windows x64 only, with the shell and computer-use tools built around PowerShell",
+        "No clear answer to 'what is this for?' on the first screen"
+      ],
+      "quote": "It does eight jobs, and I would switch for none of them alone.",
+      "comes_back": "maybe"
+    }
+  ],
+  "ai_slop": {
+    "score": 3,
+    "verdict": "Mostly distinctive (3 to 4). Most of the interface was designed on purpose: a serif headline, a vault-arch mark, a Math board with numbered steps, and a Design inspector that works like a real tool. It loses points for borrowing the palette and layout of Claude Desktop, for the default Inter UI face, and for generic starter chips.",
+    "signals": [
+      {
+        "signal": "Palette copied from another product",
+        "evidence": "globals.css says the light palette is 'like Claude's light theme' and the dark palette was 'sampled from the Claude Desktop reference screenshot'. The accent #d97757 carries through the whole theme.",
+        "severity": "high"
+      },
+      {
+        "signal": "Default UI typeface",
+        "evidence": "--font-sans is Inter Variable for all UI text (globals.css @theme). Inter is the most common default in generated interfaces, and nothing else in the UI face is chosen.",
+        "severity": "medium"
+      },
+      {
+        "signal": "Generic starter chips",
+        "evidence": "Cowork offers 'Summarize a folder of documents', 'Organize my downloads folder', 'Turn my notes into a presentation' and 'Research a topic and write a report'. Code offers 'Explain this codebase', 'Find and fix a bug' and 'Add tests'.",
+        "severity": "low"
+      },
+      {
+        "signal": "Summary-document cadence",
+        "evidence": "ROADMAP.md and SESSION-SUMMARY.txt use the same bold-lead, table-heavy layout throughout. The content is specific (token counts, tok/s, named bugs), so this is a style tell, not evidence of fabrication.",
+        "severity": "low"
+      }
+    ],
+    "human_touches": [
+      "The vault-arch mark ties the logo to the name Cellar and sits beside the empty-state headlines in Chat and Code",
+      "The tan-of-135-degrees Math board has a labelled unit circle, five numbered steps and a highlighted conclusion, which shows the author cared how a derivation reads",
+      "The Benchmark grades models on tasks from Cellar's own git history, and the ROADMAP records a case where two models wrongly confirmed four bugs that were not real",
+      "The raw notes in the Creator Ideas folder, such as the Pylance error log that the agent could not see, became shipped features: Code diagnostics and Chat web search"
+    ],
+    "fixes": [
+      "Decide the palette on purpose. Keep the layout if the one-to-one goal stands, but choose the accent and the greys as Cellar's own, and record the choice in one line in globals.css",
+      "Either commit to Inter or pair it with a second, deliberate UI face, rather than leaving the default in place",
+      "Replace the four Cowork starter chips with tasks only Cellar offers, such as 'Summarize my study PDF' or 'Benchmark a model on this PC'",
+      "Keep the ROADMAP's numbers and cut its template scaffolding: a short paragraph per milestone is enough for a solo project"
+    ]
+  },
+  "user_journey": [
+    {
+      "when": "First 10 seconds",
+      "thought": "A calm screen with one box. Where is the model?",
+      "feeling": "Pleasant, but I have no idea yet what it needs from me.",
+      "leave_risk": "low"
+    },
+    {
+      "when": "First minute",
+      "thought": "The picker says 'No models yet'. The README says install an engine, then download a model.",
+      "feeling": "Stuck at the first real step, with the instructions spread over three separate trips to other screens.",
+      "leave_risk": "high"
+    },
+    {
+      "when": "While the first model downloads",
+      "thought": "The fit badges say what will load on my card, which is the one piece of help I wanted.",
+      "feeling": "Reassured, then a little bored while the download runs.",
+      "leave_risk": "medium"
+    },
+    {
+      "when": "First answer",
+      "thought": "Streaming Markdown, a thinking block I can collapse, and tok/s under the reply. This is the app working.",
+      "feeling": "Quietly impressed.",
+      "leave_risk": "low"
+    },
+    {
+      "when": "Tenth minute",
+      "thought": "Design, Math, Study, Image, Playground, Benchmark: which one is for me?",
+      "feeling": "Curious, then overwhelmed by the sidebar.",
+      "leave_risk": "medium"
+    },
+    {
+      "when": "Day two",
+      "thought": "I came for chat, and now I am reading a sidebar.",
+      "feeling": "Unsure what the app is for, and ready to open the other one again.",
+      "leave_risk": "high"
+    }
+  ],
+  "quit_reasons": [
+    {
+      "reason": "Stuck before the first answer",
+      "likelihood": "high",
+      "who": "New users, and anyone without a GGUF or an engine installed",
+      "detail": "Nothing in the app walks a new person from an empty picker to a first reply. The steps live in the README and in Settings."
+    },
+    {
+      "reason": "Too many destinations for one job",
+      "likelihood": "high",
+      "who": "People who came for chat",
+      "detail": "About a dozen sidebar destinations plus three modes make the first decision harder than it should be, and each one needs its own learning."
+    },
+    {
+      "reason": "Wrong machine",
+      "likelihood": "high",
+      "who": "Mac and Linux users, and anyone without an NVIDIA card",
+      "detail": "The only build script is build:win, the README requires Windows 10 or 11 x64, and the shell and computer-use tools are Windows-only. Vulkan builds exist, so some non-NVIDIA Windows PCs can run it."
+    },
+    {
+      "reason": "Strain from small grey text",
+      "likelihood": "medium",
+      "who": "Anyone reading for an hour, and anyone with low vision",
+      "detail": "Secondary text is 9 to 12px in many places and the faint grey is about 2:1 contrast, so long sessions are tiring."
+    }
+  ],
+  "pre_mortem": [
+    "Six months on, a friend tried it on a laptop with no NVIDIA card, saw 'No models yet', and never opened it again. The creator kept using it daily, and it stayed a very good tool for one person.",
+    "The roadmap kept growing. Study, Image and Benchmark shipped, but the first-run path, the test suite and the status tables were never brought up to date, so the documents stopped matching the code.",
+    "A mainstream app added local models with a simple first run. Cellar's main pitch, a Claude-style app that runs locally, lost its reason to exist, and its agents and creative tools became a niche suite."
+  ],
+  "strengths": [
+    {
+      "point": "Engineering foundations above the usual for a desktop AI app",
+      "why": "Sandboxed windows with context isolation, validated IPC, path containment in Cowork and encrypted keys. These are the failures that hurt users most in tools that run agents and shell commands, and they are already handled."
+    },
+    {
+      "point": "Load settings give power users real control",
+      "why": "Context, GPU offload, KV cache, MoE experts on the CPU, multi-token prediction and draft models, plus a VRAM estimate read from the GGUF header. Most users never see this depth, and power users will stay for it."
+    },
+    {
+      "point": "The Math board is the most distinctive feature and the easiest to demo",
+      "why": "Labelled figures, numbered derivations and exact arithmetic that is computed, not guessed by the model. Teaching with checked numbers is hard to fake, and the screenshot already sells it."
+    },
+    {
+      "point": "A measure-first habit",
+      "why": "The Benchmark, the speed numbers and the decision log record real results, including the multi-token prediction gain and the Strata thinking-level fix. This is how a solo project avoids guessing."
+    },
+    {
+      "point": "A short loop from real use to fixes",
+      "why": "Raw notes such as the Pylance error log and the missing web search in Chat became shipped features. That loop is rare, and it is the reason the app is already useful to its creator."
+    }
+  ],
+  "harsh_truths": [
+    "The first run has no guide. The README needs three manual steps before a chat works, and the app itself only says 'No models yet'.",
+    "Twelve sidebar destinations is a backlog with a sidebar, not a product. Every new mode makes the first choice harder.",
+    "Your own NEXT_IMPROVEMENTS.md says several items marked shipped are not in the source. I confirmed that for eight names it lists. Either the code or the document has to change, and the document should not say shipped until the code exists.",
+    "On a fresh clone, npm test is red. Six tests need an Ollama server that most people will not have, and nothing skips them. A suite that fails on other people's machines teaches them to stop running it.",
+    "The palette is Claude Desktop's, sampled from its screenshot according to your own comments. That is a fine starting point and a poor finishing point.",
+    "Faint grey at about 2:1 is a decision to make the app quieter at the expense of anyone who needs to read it."
+  ],
+  "alternatives": [
+    {
+      "name": "LM Studio",
+      "they_win": "Model browsing, load controls and a local server in one polished app, with fewer things to learn before the first answer.",
+      "you_win": "Agents that work in folders and repositories, plus Design, Math, Study and a Benchmark, all on the same local model."
+    },
+    {
+      "name": "Ollama",
+      "they_win": "A simple install, a large model library and scripting from any terminal.",
+      "you_win": "A graphical model browser with fit badges and load settings, and agents on top of the models Ollama already serves."
+    },
+    {
+      "name": "Claude Desktop with cloud models",
+      "they_win": "Much stronger models out of the box, no GPU needed, and nothing to download.",
+      "you_win": "Chats and files stay on this machine, and the same workflow runs on models you control. Web search and connectors still reach the internet, so that part is not private."
+    }
+  ],
+  "improvements": [
+    {
+      "title": "Add a first-run path to the first answer",
+      "impact": "high",
+      "effort": "medium",
+      "detail": "When no engine or model is found, replace 'No models yet' with a three-step checklist: install the engine, download one model that fits, send a first message. Reuse the existing engine and model state so the checklist disappears once both are present."
+    },
+    {
+      "title": "Cut the sidebar to the core and move the rest under More",
+      "impact": "high",
+      "effort": "low",
+      "detail": "Keep Chat, Cowork, Code, Projects and Artifacts visible. Move Design, Math, Study, Image, Playground, Scheduled, Benchmark and Plugins under a More entry. Nothing is deleted, and the first choice gets smaller."
+    },
+    {
+      "title": "Make npm test green on a clean machine",
+      "impact": "medium",
+      "effort": "low",
+      "detail": "Gate the six tests in tests/unit/memory-real-provider.test.ts behind an environment flag or a reachability check, and add a test:real script. The default run then passes everywhere, and the real check still runs when you want it."
+    },
+    {
+      "title": "Wire up or delete the background command module",
+      "impact": "medium",
+      "effort": "low",
+      "detail": "src/main/agent/tools/background.ts is complete but unused. Either add a background flag to run_command with read_command_output and stop_command tools, or delete the file and the NEXT_IMPROVEMENTS entry. Either way the docs should match the code."
+    },
+    {
+      "title": "Bring the status docs back in line with the code",
+      "impact": "medium",
+      "effort": "low",
+      "detail": "Change the M12 row in the ROADMAP table from Planned to built with first results. Remove the shipped claims in NEXT_IMPROVEMENTS.md that the code does not support, and shorten the ROADMAP where milestones repeat themselves."
+    },
+    {
+      "title": "Fix the grey text and add a reduced-motion rule",
+      "impact": "medium",
+      "effort": "low",
+      "detail": "Use text-muted-foreground for any text that carries meaning. On cream it measures 4.58:1 and on black 5.08:1, both passing AA. Keep text-faint for separators only. Add a prefers-reduced-motion block to globals.css. Neither takes more than an hour."
+    },
+    {
+      "title": "Decide what Cellar looks like on its own",
+      "impact": "medium",
+      "effort": "medium",
+      "detail": "Keep the layout if the one-to-one goal stands, but choose a Cellar accent and a second UI face on purpose. Start from the vault mark and the serif headline, which already show a point of view."
+    },
+    {
+      "title": "Split the two largest files",
+      "impact": "low",
+      "effort": "medium",
+      "detail": "SettingsPage.tsx (1,390 lines) and runner.ts (1,088 lines) are the files a new contributor will struggle with most. Split them by section and by loop phase. Users will not notice, but future changes get cheaper."
+    }
+  ],
+  "final": {
+    "summary": "Cellar is a deep, carefully built local-model workbench for one kind of person: someone on Windows with an NVIDIA card who already knows what a GGUF is and wants agents, tuning and creative tools in one place. The foundations are better than most of what is in this category, and the creator checks claims against real runs. The product has not yet been fitted to anyone else. The first run has no guide, the sidebar has about a dozen destinations, the look is borrowed from Claude Desktop, the docs say some things shipped that the code does not contain, and the test suite is red on any machine without Ollama. The fastest route to a better score is not another feature. It is letting one new person reach a first answer.",
+    "would_recommend": true,
+    "one_fix": "Add a first-run path. When no engine or model is found, replace 'No models yet' with a three-step checklist that ends in a streamed first answer. It targets the biggest drop-off, the first ten minutes, and it decides whether anyone besides the creator gets to the features.",
+    "retention": {
+      "day1": "Guess: about 1 in 3 people who reach a first streamed answer open it again the next day. Almost nobody who stops at 'No models yet' comes back.",
+      "day7": "Guess: a power user on the right hardware stays, because Cowork, Code and the tuning settings are daily tools. A casual user does not return after the first week.",
+      "day30": "Guess: effectively the creator, and a few people with the same GPU and the same workflow."
+    }
+  }
+}
