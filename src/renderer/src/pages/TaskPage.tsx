@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { branchPath } from '@shared/message-tree';
 import type { TaskState, TaskStatus } from '@shared/types/agent';
 import type { Conversation } from '@shared/types/chat';
+import { ExportMenu } from '@/components/chat/ExportMenu';
 import { Composer } from '@/components/composer/Composer';
 import { TaskSidePanel } from '@/components/task/TaskSidePanel';
 import { AgentTurn, UserTurn } from '@/components/task/Transcript';
@@ -86,6 +87,7 @@ function TaskHeader({ conversation, status, panelOpen, onTogglePanel }: { conver
                 </MenuCheckItem>
               ))}
             </MenuSub>
+            <ExportMenu conversationId={conversation.id} />
             <MenuSeparator />
             <MenuItem
               icon={<Trash />}
@@ -118,7 +120,7 @@ function PlanReady({ conversationId }: { conversationId: string }) {
     if (!model) return toast.error('Pick a model first');
     try {
       await invoke('tasks:setPermissionMode', conversationId, mode);
-      await invoke('chat:send', { conversationId, content: 'The plan looks good. Go ahead and carry it out.', attachmentIds: [], model: model.ref, thinking: effectiveThinking(model.reasoningStyle, thinking) });
+      await invoke('chat:send', { conversationId, content: 'The plan looks good. Go ahead and carry it out.', attachmentIds: [], model: model.ref, thinking: effectiveThinking(model, thinking) });
     } catch (err) {
       toast.error(errorText(err));
     }

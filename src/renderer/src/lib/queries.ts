@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ConversationFilter, ProjectDetail } from '@shared/types/chat';
-import type { ToolScope } from '@shared/types/customize';
+import type { PluginMarketplaceSearch, ToolScope } from '@shared/types/customize';
 import type { HfSearchQuery } from '@shared/types/hub';
 import type { ModelRef } from '@shared/types/models';
 import type { AppSettings, AppSettingsPatch } from '@shared/types/settings';
@@ -41,7 +41,7 @@ export const keys = {
   quantFit: (repo: string, label: string) => ['quant-fit', repo, label] as const,
   skills: ['skills'] as const,
   plugins: ['plugins'] as const,
-  pluginMarketplaces: (q?: { search?: string; sort?: string }) => ['plugin-marketplaces', q ?? {}] as const,
+  pluginMarketplaces: (q?: PluginMarketplaceSearch) => ['plugin-marketplaces', q ?? {}] as const,
   commands: (scope: string) => ['commands', scope] as const,
   connectors: ['connectors'] as const,
   memory: ['memory'] as const,
@@ -50,6 +50,8 @@ export const keys = {
   scheduledRuns: (taskId?: string) => ['scheduled-runs', taskId ?? 'all'] as const,
   voice: ['voice'] as const,
   tts: ['tts'] as const,
+  voiceAnywhere: ['voice-anywhere'] as const,
+  voiceHistory: ['voice-history'] as const,
   background: ['background'] as const,
   update: ['update'] as const,
   usage: (range: UsageRange) => ['usage', range] as const,
@@ -69,7 +71,8 @@ export const useAppInfo = () => useQuery({ queryKey: keys.appInfo, queryFn: () =
 export const useUsageStats = (range: UsageRange) => useQuery({ queryKey: keys.usage(range), queryFn: () => invoke('stats:usage', range), staleTime: 60_000 });
 export const useHardware = () => useQuery({ queryKey: keys.hardware, queryFn: () => invoke('system:hardware', false), staleTime: 60_000 });
 export const useProviders = () => useQuery({ queryKey: keys.providers, queryFn: () => invoke('providers:status', false), staleTime: 15_000 });
-export const useProviderConfigs = () => useQuery({ queryKey: keys.providerConfigs, queryFn: () => invoke('providers:configs') });
+export const useApiServerStatus = () => useQuery({ queryKey: ['api-server'] as const, queryFn: () => invoke('apiServer:status'), refetchInterval: 5000 });
+export const useProviderConfigs =() => useQuery({ queryKey: keys.providerConfigs, queryFn: () => invoke('providers:configs') });
 export const useModels = () => useQuery({ queryKey: keys.models, queryFn: () => invoke('models:list', false), staleTime: 10_000 });
 export const useLoadedModels = () => useQuery({ queryKey: keys.loaded, queryFn: () => invoke('models:loaded'), staleTime: 5_000 });
 export const useModelDetail = (ref: ModelRef | null) =>
@@ -87,14 +90,20 @@ export const useDownloads = () => useQuery({ queryKey: keys.downloads, queryFn: 
 export const useRuntimes = () => useQuery({ queryKey: keys.runtimes, queryFn: () => invoke('runtimes:list', false), staleTime: 60_000 });
 export const useSkills = () => useQuery({ queryKey: keys.skills, queryFn: () => invoke('skills:list') });
 export const usePlugins = () => useQuery({ queryKey: keys.plugins, queryFn: () => invoke('plugins:list') });
-export function usePluginMarketplaces(query?: { search?: string; sort?: string }) {
-  return useQuery({ queryKey: keys.pluginMarketplaces(query), queryFn: () => invoke('plugins:marketplace:search', query ?? {}), staleTime: 60 * 60_000 });
+export function usePluginMarketplaces(query?: PluginMarketplaceSearch) {
+  // Keep the last results on screen while a new search loads; a GitHub rate-limit error shouldn't retry.
+  return useQuery({ queryKey: keys.pluginMarketplaces(query), queryFn: () => invoke('plugins:marketplace:search', query ?? {}), staleTime: 60 * 60_000, retry: false, placeholderData: (prev) => prev });
 }
 export const useInstallPluginFromMarketplace = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (repoId: string) => invoke('plugins:marketplace:install', repoId),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.plugins }),
+    // A plugin brings skills and slash commands along with it.
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.plugins });
+      void qc.invalidateQueries({ queryKey: keys.skills });
+      void qc.invalidateQueries({ queryKey: ['commands'] });
+    },
   });
 };
 export const useCommands = (scope: ToolScope) => useQuery({ queryKey: keys.commands(scope), queryFn: () => invoke('commands:list', scope), staleTime: 60_000 });
@@ -105,6 +114,8 @@ export const useScheduled = () => useQuery({ queryKey: keys.scheduled, queryFn: 
 export const useScheduledRuns = (taskId?: string) => useQuery({ queryKey: keys.scheduledRuns(taskId), queryFn: () => invoke('scheduled:runs', taskId) });
 export const useVoice = () => useQuery({ queryKey: keys.voice, queryFn: () => invoke('voice:status'), staleTime: 60_000 });
 export const useTts = () => useQuery({ queryKey: keys.tts, queryFn: () => invoke('tts:status'), staleTime: 60_000 });
+export const useVoiceAnywhere = () => useQuery({ queryKey: keys.voiceAnywhere, queryFn: () => invoke('voiceAnywhere:status'), staleTime: 10_000 });
+export const useVoiceHistory = () => useQuery({ queryKey: keys.voiceHistory, queryFn: () => invoke('voiceAnywhere:history', 50), staleTime: 10_000 });
 export const useBackground = () => useQuery({ queryKey: keys.background, queryFn: () => invoke('app:background'), staleTime: 10_000 });
 export const useUpdateState = () => useQuery({ queryKey: keys.update, queryFn: () => invoke('update:state'), staleTime: Infinity });
 
