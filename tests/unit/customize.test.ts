@@ -198,8 +198,8 @@ describe('/update-memory', () => {
   }
 
   it('keeps what is worth keeping, and saves nothing when the chat holds nothing durable', async () => {
-    // Deliberately off: asking for it explicitly runs the pass anyway.
-    settings.update({ defaultModel: entry.ref, generateMemoryFromChats: false });
+    // Deliberately off: asking for it explicitly runs the pass anyway (as long as "Use memory" is on).
+    settings.update({ defaultModel: entry.ref, generateMemoryFromChats: false, memoryEnabled: true });
     const conversationId = await conversation('I manage a warehouse in Ankara and prefer metric units.');
 
     fake.script = () => [{ type: 'text', delta: '{"upsert": [{"category": "you", "title": "Profile", "content": "Manages a warehouse in Ankara; prefers metric units."}], "remove": []}' }];
@@ -216,7 +216,7 @@ describe('/update-memory', () => {
   });
 
   it('never remembers an incognito chat, or one too short to hold anything', async () => {
-    settings.update({ defaultModel: entry.ref });
+    settings.update({ defaultModel: entry.ref, memoryEnabled: true });
     const secret = await conversation('This one is off the record.', true);
     expect(await memoryAuto.updateMemoryFromConversation(secret)).toEqual({ saved: [], removed: [], reason: 'incognito' });
     expect(listMemoryTopics()).toEqual([]);

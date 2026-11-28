@@ -19,6 +19,8 @@ import { logger } from '../lib/log';
 import { getPreset } from '../models/presets';
 import { providers } from '../providers/registry';
 import { settings } from '../services/settings';
+import type { MemoryChange } from '@shared/types/agent';
+import { memoryAllowed } from './memory';
 import { deleteMemoryTopic, isHighlySensitiveTopic, listMemoryTopics, stripSensitiveContent, upsertMemoryTopic } from './memory-topics';
 
 const log = logger('memory-auto');
@@ -33,13 +35,17 @@ const MAX_TOPICS = 200;
 
 const pending = new Map<string, { timer: NodeJS.Timeout; firstScheduledAt: number }>();
 
+/** The background pass runs only while both "Use memory" and "Generate memory from chats" are on. */
+const autoMemoryOn = () => memoryAllowed() && settings.get().generateMemoryFromChats;
+
 export function initAutoMemory(): void {
   chat.onTurnFinished((event) => scheduleAutoMemory(event));
 }
 
 function scheduleAutoMemory(event: TurnFinished): void {
   if (event.status !== 'complete') return;
-  if (!settings.get().generateMemoryFromChats) return;
+  // "Generate memory from chats" is part of memory: with "Use memory" off nothing is generated either.
+  if (!autoMemoryOn()) return;
   const conversationId = event.conversationId;
   const existing = pending.get(conversationId);
   if (existing) clearTimeout(existing.timer);
@@ -117,8 +123,10 @@ const nothing = (reason: MemoryUpdateResult['reason']): MemoryUpdateResult => ({
 /**
  * Look at a conversation and fold anything durable into the memory topics. `force` is the /update-memory path.
  */
-async function runAutoMemory(conversationId: string, options: { force?: boolean } = {}): Promise<MemoryUpdateResult> {
-  if (!options.force && !settings.get().generateMemoryFromChats) return nothing('turned-off');
+export async function runAutoMemory(conversationId: string, options: { force?: boolean } = {}): Promise<MemoryUpdateResult> {
+  // /update-memory (force) skips only the "Generate memory from chats" switch, never "Use memory".
+  const allowed = () => (options.force ? memoryAllowed() : autoMemoryOn());
+  if (!allowed()) return nothing('turned-off');
   let conversation, messages;
   try {
     ({ conversation, messages } = chat.getConversation(conversationId));
@@ -223,9 +231,13 @@ Return {"upserts": [], "removals": []} if nothing durable came up.${sensitiveLin
     clearTimeout(timer);
   }
 
+  // Memory may have been turned off while the model was reading the conversation.
+  if (!allowed()) return nothing('turned-off');
+
   const { upserts, removals } = parseExtraction(raw);
   const removed: string[] = [];
   const saved: string[] = [];
+  const changes: MemoryChange[] = [];
 
   // Process removals first
   for (const rem of removals) {
@@ -233,6 +245,7 @@ Return {"upserts": [], "removals": []} if nothing durable came up.${sensitiveLin
     if (found) {
       deleteMemoryTopic(found.id);
       removed.push(found.title);
+      changes.push({ action: 'deleted', target: 'topic', memoryId: found.id, label: found.title });
     }
   }
 
@@ -261,6 +274,9 @@ Return {"upserts": [], "removals": []} if nothing durable came up.${sensitiveLin
         sensitiveAllowed, // pass through so upsertMemoryTopic can apply its own filters
       });
       saved.push(topic.title);
+      const existed = existingTopics.find((t) => t.id === topic.id);
+      if (!existed) changes.push({ action: 'created', target: 'topic', memoryId: topic.id, label: topic.title });
+      else if (existed.content !== topic.content || existed.title !== topic.title) changes.push({ action: 'updated', target: 'topic', memoryId: topic.id, label: topic.title });
     } catch (err) {
       log.warn('could not save memory topic', errorMessage(err));
     }
@@ -268,6 +284,11 @@ Return {"upserts": [], "removals": []} if nothing durable came up.${sensitiveLin
 
   const now = Date.now();
   run('INSERT INTO memory_processed (conversation_id, message_count, updated_at) VALUES (?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET message_count = excluded.message_count, updated_at = excluded.updated_at', conversationId, path.length, now);
+  try {
+    chat.addMemoryNotices(conversationId, changes);
+  } catch (err) {
+    log.warn('could not show memory notices', errorMessage(err));
+  }
   return saved.length === 0 && removed.length === 0 ? nothing('nothing-useful') : { saved, removed };
 }
 

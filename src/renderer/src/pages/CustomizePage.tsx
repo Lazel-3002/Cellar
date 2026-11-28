@@ -12,6 +12,7 @@ import { Badge, EmptyState, Spinner, StatusDot } from '@/components/ui/misc';
 import { invoke } from '@/lib/ipc';
 import { keys, useBackground, useCommands, useConnectors, useMemories, useMemoryTopics, usePlugins, useSettings, useSkills, useUpdateSettings } from '@/lib/queries';
 import { cn, relativeTime } from '@/lib/utils';
+import { useUi } from '@/stores/ui';
 
 const SECTIONS = [
   { id: 'skills', label: 'Skills', icon: Sparkles },
@@ -756,12 +757,12 @@ function CommandsSection() {
 const CATEGORY_LABEL: Record<MemoryCategory, string> = { you: 'You', topic: 'Topics', area: 'Areas' };
 const CATEGORY_ORDER: MemoryCategory[] = ['you', 'topic', 'area'];
 
-function MemoryTopicRow({ topic }: { topic: { id: string; title: string; content: string; projectName?: string; updatedAt: number } }) {
+function MemoryTopicRow({ topic, highlighted }: { topic: { id: string; title: string; content: string; projectName?: string; updatedAt: number }; highlighted?: boolean }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(topic.content);
   return (
-    <div className="group flex items-start gap-3 px-4 py-2.5" data-testid="memory-topic-row">
+    <div className={cn('group flex items-start gap-3 px-4 py-2.5 transition-colors duration-700', highlighted && 'bg-selected')} data-testid="memory-topic-row" data-memory-id={topic.id}>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium text-foreground">{topic.projectName ?? topic.title}</div>
         {editing ? (
@@ -811,30 +812,48 @@ function MemorySection() {
   const { data: settings } = useSettings();
   const update = useUpdateSettings();
   const { data: memories = [], isLoading } = useMemories();
-  const { data: topics = [] } = useMemoryTopics();
+  const { data: topics = [], isLoading: topicsLoading } = useMemoryTopics();
   const [draft, setDraft] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [ask, setAsk] = useState('');
   const [asking, setAsking] = useState(false);
+  // "View" on a memory notice in a conversation: scroll to that memory and highlight it for a moment.
+  const memoryFocus = useUi((s) => s.memoryFocus);
+  const setMemoryFocus = useUi((s) => s.setMemoryFocus);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  useEffect(() => {
+    if (!memoryFocus || !settings || isLoading || topicsLoading) return;
+    setMemoryFocus(null);
+    const row = document.querySelector(`[data-memory-id="${CSS.escape(memoryFocus)}"]`);
+    if (!row) return; // deleted since
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setHighlight(memoryFocus);
+  }, [memoryFocus, settings, isLoading, topicsLoading, setMemoryFocus]);
+  useEffect(() => {
+    if (!highlight) return;
+    const timer = setTimeout(() => setHighlight(null), 2400);
+    return () => clearTimeout(timer);
+  }, [highlight]);
   const byCategory = new Map<MemoryCategory, typeof topics>();
   for (const topic of topics) byCategory.set(topic.category, [...(byCategory.get(topic.category) ?? []), topic]);
   if (!settings) return null;
+  const memoryOn = settings.memoryEnabled;
   return (
     <>
       <Header title="Memory" description="Facts models keep in mind across conversations: your preferences, projects and context. Incognito chats never use memory." />
       <Card className="mb-4">
-        <Field label="Use memory" description="Include saved memories in chats, tasks and Code sessions, and let models save new ones when you ask.">
+        <Field label="Use memory" description="Include saved memories in chats, tasks and Code sessions, and let models save new ones when you ask. When off, no model can read, save, change or delete memory.">
           <Switch checked={settings.memoryEnabled} onCheckedChange={(v) => update.mutate({ memoryEnabled: v })} />
         </Field>
         <Field label="Search and reference chats" description="Let tool-capable models search previous conversation history for relevant context. Independent from long-term memory.">
           <Switch checked={settings.chatReferenceEnabled ?? settings.searchPastChats} onCheckedChange={(v) => update.mutate({ chatReferenceEnabled: v })} />
         </Field>
         <Field label="Generate memory from chats" description="Quietly build the profile below from your conversations, without you having to ask. Runs a short extra pass on your loaded model after a chat goes idle.">
-          <Switch checked={settings.generateMemoryFromChats} onCheckedChange={(v) => update.mutate({ generateMemoryFromChats: v })} />
+          <Switch checked={memoryOn && settings.generateMemoryFromChats} onCheckedChange={(v) => update.mutate({ generateMemoryFromChats: v })} disabled={!memoryOn} />
         </Field>
         <Field label="Include sensitive topics in memory" description="Allow generated memory to include health, religious, political or other sensitive personal details.">
-          <Switch checked={settings.memorySensitiveTopics} onCheckedChange={(v) => update.mutate({ memorySensitiveTopics: v })} disabled={!settings.generateMemoryFromChats} />
+          <Switch checked={settings.memorySensitiveTopics} onCheckedChange={(v) => update.mutate({ memorySensitiveTopics: v })} disabled={!memoryOn || !settings.generateMemoryFromChats} />
         </Field>
       </Card>
 
@@ -878,7 +897,7 @@ function MemorySection() {
               <div className="mb-1.5 px-1 text-[12px] font-medium text-muted-foreground">{CATEGORY_LABEL[category]}</div>
               <div className="divide-y divide-divider rounded-xl border border-divider bg-card">
                 {byCategory.get(category)!.map((topic) => (
-                  <MemoryTopicRow key={topic.id} topic={topic} />
+                  <MemoryTopicRow key={topic.id} topic={topic} highlighted={highlight === topic.id} />
                 ))}
               </div>
             </div>
@@ -890,8 +909,8 @@ function MemorySection() {
         <Input
           value={ask}
           onChange={(e) => setAsk(e.target.value)}
-          placeholder="Tell Cellar what to change or remove"
-          disabled={asking}
+          placeholder={memoryOn ? 'Tell Cellar what to change or remove' : 'Turn on "Use memory" to let a model edit memory'}
+          disabled={asking || !memoryOn}
           onKeyDown={async (e) => {
             if (e.key === 'Enter' && ask.trim() && !asking) {
               setAsking(true);
@@ -908,7 +927,7 @@ function MemorySection() {
         />
         <Button
           variant="secondary"
-          disabled={!ask.trim() || asking}
+          disabled={!ask.trim() || asking || !memoryOn}
           onClick={async () => {
             setAsking(true);
             const reply = await attempt(() => invoke('memory:editWithText', ask));
@@ -950,7 +969,7 @@ function MemorySection() {
         <>
           <div className="divide-y divide-divider rounded-xl border border-divider bg-card">
             {memories.map((memory) => (
-              <div key={memory.id} className="group flex items-start gap-3 px-4 py-2.5" data-testid="memory-row">
+              <div key={memory.id} className={cn('group flex items-start gap-3 px-4 py-2.5 transition-colors duration-700', highlight === memory.id && 'bg-selected')} data-testid="memory-row" data-memory-id={memory.id}>
                 <div className="min-w-0 flex-1">
                   {editingId === memory.id ? (
                     <Input

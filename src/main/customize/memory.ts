@@ -7,6 +7,18 @@ import type { MemoryItem } from '@shared/types/customize';
 import { all, get, run } from '../db/client';
 import { bus } from '../lib/events';
 import { newId } from '../lib/util';
+import { settings } from '../services/settings';
+
+/**
+ * Whether a model may see or change memory right now. Read from the live setting every time, so turning
+ * memory off (Customize → Memory or the composer's tools menu) takes effect at once, even mid-run.
+ * Covers the flat memories and the memory topics alike.
+ */
+export function memoryAllowed(incognito = false): boolean {
+  return !incognito && settings.get().memoryEnabled;
+}
+
+export const MEMORY_OFF_MESSAGE = 'Memory is turned off in Customize → Memory. Nothing was read, saved or changed.';
 
 interface Row {
   id: string;

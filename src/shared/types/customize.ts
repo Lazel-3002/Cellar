@@ -66,22 +66,21 @@ export interface PluginInfo {
 }
 
 export interface PluginMarketplaceEntry {
-  /** Hugging Face repo ID like "owner/plugin-name" */
+  /** GitHub repository, "owner/name". */
   id: string;
   name: string;
-  description: string;
-  version?: string;
   author: string;
-  downloads: number;
-  likes: number;
-  tags: string[];
-  lastModified?: string;
-  gated?: boolean;
+  description: string;
+  stars: number;
+  topics: string[];
+  /** Last push, ISO time. */
+  updatedAt?: string;
+  url: string;
 }
 
 export interface PluginMarketplaceSearch {
   search?: string;
-  sort?: 'downloads' | 'likes' | 'lastModified';
+  sort?: 'stars' | 'updated';
   limit?: number;
 }
 

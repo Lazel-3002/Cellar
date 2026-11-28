@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ApprovalRequest, TaskFile, TaskSource, TaskState, TodoItem, ToolCategory } from '@shared/types/agent';
+import type { ApprovalRequest, MemoryChange, TaskFile, TaskSource, TaskState, TodoItem, ToolCategory } from '@shared/types/agent';
 import type { AppSettings } from '@shared/types/settings';
 import type { ToolSchema } from '../../providers/types';
 import type { Workspace } from '../workspace';
@@ -44,6 +44,10 @@ export interface ToolContext {
   approvalMode?: 'manual' | 'auto' | 'bypass';
   /** 'auto' approval mode: a quick, context-free model call reviews one pending tool call. */
   autoApprove?(request: ApprovalRequest): Promise<{ allow: boolean; note?: string }>;
+  /** `ask_user`: what the user typed or picked, empty when they skipped the question. */
+  answer?: string;
+  /** `remember` / `forget`: a memory was created, changed or deleted (shown as a notice in the transcript). */
+  recordMemory?(change: MemoryChange): void;
 }
 
 export interface AgentTool<S extends z.ZodType = z.ZodType> {

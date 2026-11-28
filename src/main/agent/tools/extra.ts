@@ -5,7 +5,7 @@ import type { ConnectorConfig, ToolPolicy } from '@shared/types/customize';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { formatProblems, projectCheck, quickCheck } from '../../code/diagnostics';
 import { connectors } from '../../connectors/manager';
-import { addMemory, deleteMemory, findMemory, listMemories, memoryHandle } from '../../customize/memory';
+import { addMemory, deleteMemory, findMemory, listMemories, MEMORY_OFF_MESSAGE, memoryAllowed, memoryHandle } from '../../customize/memory';
 import { deleteMemoryTopic, listMemoryTopics } from '../../customize/memory-topics';
 import { looksLikeSecret, stripSecrets } from '../../customize/memory-topics';
 import { findActiveSkill } from '../../customize/skills';
@@ -56,6 +56,8 @@ export const rememberTool = defineTool({
   input: z.object({ content: z.string().min(1).max(1000).describe('The fact, written as a complete sentence about the user, e.g. "The user prefers metric units."') }),
   async run(args, ctx) {
     if (ctx.incognito) throw new ToolError('Nothing is remembered in incognito chats.');
+    // Checked again here, not only when the tool list is built: the setting may have changed since.
+    if (!memoryAllowed()) throw new ToolError(MEMORY_OFF_MESSAGE);
 
     // Deterministic secret/credential filter — never store secrets in memory
     let content = args.content;
@@ -94,6 +96,7 @@ export const rememberTool = defineTool({
     }
 
     const item = addMemory(content, 'model', ctx.conversationId);
+    if (!existingMemories.some((m) => m.id === item.id)) ctx.recordMemory?.({ action: 'created', target: 'note', memoryId: item.id, label: item.content });
     return `Saved to memory [${memoryHandle(item.id)}]: ${item.content}`;
   },
 });
@@ -105,6 +108,7 @@ export const forgetTool = defineTool({
   input: z.object({ memory: z.string().min(1).describe('The memory id shown in brackets, or the full/partial text to match.') }),
   async run(args, ctx) {
     if (ctx.incognito) throw new ToolError('Memory cannot be changed from incognito chats.');
+    if (!memoryAllowed()) throw new ToolError(MEMORY_OFF_MESSAGE);
 
     const needle = args.memory.replace(/^\[|\]$/g, '').trim().toLowerCase();
     if (!needle) throw new ToolError('Provide a memory id or text to forget.');
@@ -113,6 +117,7 @@ export const forgetTool = defineTool({
     const item = findMemory(needle);
     if (item) {
       deleteMemory(item.id);
+      ctx.recordMemory?.({ action: 'deleted', target: 'note', memoryId: item.id, label: item.content });
       return `Forgot: ${item.content}`;
     }
 
@@ -121,6 +126,7 @@ export const forgetTool = defineTool({
     const topicMatch = topics.find((t) => t.title.toLowerCase() === needle || t.title.toLowerCase().includes(needle));
     if (topicMatch) {
       deleteMemoryTopic(topicMatch.id);
+      ctx.recordMemory?.({ action: 'deleted', target: 'topic', memoryId: topicMatch.id, label: topicMatch.title });
       return `Forgot topic: ${topicMatch.title}`;
     }
 

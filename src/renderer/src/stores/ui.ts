@@ -32,6 +32,9 @@ interface UiState {
   coworkProjectId: string | null;
   taskPanelOpen: boolean;
   changelogOpen: boolean;
+  /** A memory (or memory topic) id that Customize → Memory scrolls to and highlights once, from a notice's View button. */
+  memoryFocus: string | null;
+  setMemoryFocus: (id: string | null) => void;
   setChangelogOpen: (open: boolean) => void;
   setCoworkFolder: (folder: string | null) => void;
   setCoworkSkipped: (skipped: boolean) => void;
@@ -74,6 +77,8 @@ export const useUi = create<UiState>()(
       coworkProjectId: null,
       taskPanelOpen: true,
       changelogOpen: false,
+      memoryFocus: null,
+      setMemoryFocus: (memoryFocus) => set({ memoryFocus }),
       setChangelogOpen: (changelogOpen) => set({ changelogOpen }),
       setCoworkFolder: (coworkFolder) => set({ coworkFolder, coworkSkipped: false }),
       setCoworkSkipped: (coworkSkipped) => set(coworkSkipped ? { coworkSkipped, coworkFolder: null } : { coworkSkipped }),

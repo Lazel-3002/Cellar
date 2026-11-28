@@ -11,7 +11,7 @@ import { errorMessage } from '../lib/util';
 import { logger } from '../lib/log';
 import { getPreset } from '../models/presets';
 import { providers } from '../providers/registry';
-import { deleteMemory, listMemories } from './memory';
+import { deleteMemory, listMemories, memoryAllowed } from './memory';
 import { pickBackgroundModel } from './memory-auto';
 import { deleteMemoryTopic, listMemoryTopics, upsertMemoryTopic } from './memory-topics';
 import { getMemorySummary } from './memory-retrieval';
@@ -48,6 +48,8 @@ function parse(raw: string): { upsertTopics: { category: MemoryCategory; title: 
 export async function editMemoryWithText(instruction: string): Promise<string> {
   const text = instruction.trim();
   if (!text) throw new Error('Type what you want to change or remove.');
+  // A model reads and rewrites memory here, so it follows "Use memory" too. Rows can still be edited by hand.
+  if (!memoryAllowed()) throw new Error('Memory is turned off. Turn on "Use memory" to let a model edit it, or edit the entries below by hand.');
   const entry = await pickBackgroundModel();
   if (!entry) throw new Error('No model is available. Download one or start Ollama, LM Studio or Unsloth Studio.');
 
@@ -95,6 +97,7 @@ RULES:
   } finally {
     clearTimeout(timer);
   }
+  if (!memoryAllowed()) throw new Error('Memory was turned off before the edit finished. Nothing was changed.');
 
   const { upsertTopics, removeTopics, removeMemories, reply } = parse(raw);
   for (const title of removeTopics) {
