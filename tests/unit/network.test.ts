@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StreamEvent } from '../../src/shared/types/chat';
 import { ChecksumError, downloadFile } from '../../src/main/lib/download';
 import { guessCapabilitiesFromName, streamChatCompletion, thinkingBody } from '../../src/main/providers/openai-compat';
+import { OpenAIServerProvider } from '../../src/main/providers/openai-server';
+import { templateEffortValues } from '../../src/shared/reasoning';
 
 const payload = Buffer.alloc(256 * 1024);
 for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
@@ -47,6 +49,16 @@ beforeAll(async () => {
         for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
         res.end('data: [DONE]\n\n');
       });
+      return;
+    }
+    // Two connections under one server: a PolyStrata one (it names itself on /health) and an ordinary one.
+    const listed = req.url?.match(/^\/(poly|plain)\/(health|v1\/models)$/);
+    if (listed) {
+      const [, kind, path] = listed;
+      const json = path === 'health'
+        ? { status: 'ok', ...(kind === 'poly' ? { service: 'strata' } : {}) }
+        : { data: [{ id: 'qwen3.6-35b-a3b-ud-q4_k_m', max_model_len: 65536, architecture: { input_modalities: ['text'] } }] };
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(json));
       return;
     }
     res.writeHead(404).end();
@@ -123,5 +135,40 @@ describe('thinking levels for Strata', () => {
 
   it('keeps on/off for other Qwen3 models', () => {
     expect(guessCapabilitiesFromName('qwen3.6-35b-a3b').reasoningStyle).toBe('toggle');
+  });
+});
+
+describe('templates whose top effort is xhigh', () => {
+  it('asks for xhigh instead of high, and medium below it', () => {
+    const template = "{%- if e not in ('xhigh', 'medium', 'low') %}{{- raise_exception('Unexpected reasoning effort ' ~ e) }}";
+    const accepted = templateEffortValues(template);
+    expect(accepted).toEqual(['xhigh', 'medium', 'low']);
+    expect(templateEffortValues("{{ 'Reasoning: ' ~ reasoning_effort }}")).toBeUndefined();
+    const effort = (level: 'off' | 'low' | 'medium' | 'high' | 'on') => thinkingBody('effort', level, 'llamacpp', accepted).reasoning_effort;
+    expect(['off', 'low', 'medium', 'on', 'high'].map((l) => effort(l as 'on'))).toEqual(['medium', 'medium', 'medium', 'medium', 'xhigh']);
+  });
+});
+
+describe('a PolyStrata connection', () => {
+  const entry = async (path: string) => {
+    const provider = new OpenAIServerProvider(() => ({ id: 'c', kind: 'openai', name: 'Server', baseUrl: `${base}/${path}`, enabled: true }) as never, 'openai');
+    return (await provider.listModels())[0];
+  };
+
+  it('offers off, low, medium and high, and reads the context and picture support the server reports', async () => {
+    const model = await entry('poly');
+    expect(model.reasoningStyle).toBe('effort-off');
+    expect(model.contextLength).toBe(65536);
+    // The window agents and chats are sized to, ahead of Cellar's default context length.
+    expect(model.loadedContextLength).toBe(65536);
+    expect(model.capabilities.vision).toBe(false);
+    expect(thinkingBody(model.reasoningStyle, 'off', 'generic')).toEqual({ chat_template_kwargs: { enable_thinking: false } });
+    expect(thinkingBody(model.reasoningStyle, 'high', 'generic')).toEqual({ reasoning_effort: 'high' });
+  });
+
+  it('leaves other servers to the guess from the name', async () => {
+    const model = await entry('plain');
+    expect(model.reasoningStyle).toBe('toggle');
+    expect(model.loadedContextLength).toBeUndefined();
   });
 });

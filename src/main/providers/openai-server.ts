@@ -10,6 +10,7 @@ import {
   fetchEmbeddings,
   fetchOpenAIModels,
   guessCapabilitiesFromName,
+  isStrataServer,
   samplingBody,
   streamChatCompletion,
   thinkingBody,
@@ -71,16 +72,29 @@ export class OpenAIServerProvider implements Provider {
 
   async listModels(): Promise<ModelEntry[]> {
     const cfg = this.config();
-    const list = await fetchOpenAIModels(cfg.baseUrl, cfg.apiKey, 4000);
+    const [list, strata] = await Promise.all([
+      fetchOpenAIModels(cfg.baseUrl, cfg.apiKey, 4000),
+      this.kind === 'openai' ? isStrataServer(cfg.baseUrl, cfg.apiKey) : false,
+    ]);
     return (list.data ?? []).map((m) => {
-      const guess = guessCapabilitiesFromName(m.id);
+      let guess = guessCapabilitiesFromName(m.id);
+      // Strata and PolyStrata take off / low / medium / high for every chat model and say which ones read pictures,
+      // whatever the model's name suggests.
+      if (strata && !guess.capabilities.embedding) {
+        const vision = m.architecture?.input_modalities?.includes('image') ?? guess.capabilities.vision;
+        guess = { capabilities: { ...guess.capabilities, vision, tools: true, reasoning: true }, reasoningStyle: 'effort-off' };
+      }
+      const contextLength = m.max_model_len ?? m.context_length;
       return baseEntry({
+        // Strata's number is the window it is running with, so it comes before Cellar's default length. Another
+        // server's is only what the model could take: a hosted one at its full length costs far more per message.
+        ...(strata && contextLength ? { loadedContextLength: contextLength } : {}),
         ref: { providerId: cfg.id, modelId: m.id },
         providerKind: this.kind,
         providerName: cfg.name,
         displayName: m.id.split('/').pop() ?? m.id,
         publisher: m.id.includes('/') ? m.id.split('/')[0] : undefined,
-        contextLength: m.max_model_len ?? m.context_length,
+        contextLength,
         capabilities: guess.capabilities,
         reasoningStyle: guess.reasoningStyle,
         // These servers only list models they can serve right now.
