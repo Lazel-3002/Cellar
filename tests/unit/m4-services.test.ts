@@ -19,7 +19,8 @@ const { chat } = await import('../../src/main/chat/orchestrator');
 const diagnostics = await import('../../src/main/code/diagnostics');
 const { describeCron, nextFire, previewCron } = await import('../../src/main/scheduled/cron');
 const { emailCheckPrompt, scheduler } = await import('../../src/main/scheduled/scheduler');
-const { parseDelaySeconds } = await import('../../src/main/agent/tools/reminder');
+const { createReminderTool, parseDelaySeconds } = await import('../../src/main/agent/tools/reminder');
+const { parseReminderWakeUp } = await import('../../src/shared/reminder');
 const rag = await import('../../src/main/rag/embeddings');
 const { addProjectFiles, createProject, projectKnowledge } = await import('../../src/main/services/projects');
 const { cleanTranscript } = await import('../../src/main/voice/whisper');
@@ -215,9 +216,45 @@ describe('scheduled tasks', () => {
     await scheduler.tick();
     // A second tick must not fire it again.
     await scheduler.tick();
-    expect(scheduler.runs(reminder.id)).toHaveLength(1);
-    expect(scheduler.get(reminder.id).enabled).toBe(false);
-    expect(chat.getConversation(conversationId).messages.at(-1)?.content).toBe('The pasta is ready.');
+    // Delivered once, then gone: nothing left behind in the list or the run history.
+    expect(scheduler.list().some((t) => t.id === reminder.id)).toBe(false);
+    expect(scheduler.runs(reminder.id)).toHaveLength(0);
+    expect(chat.getConversation(conversationId).messages.filter((m) => m.content === '⏰ Reminder: The pasta is ready.')).toHaveLength(1);
+  });
+
+  it('holds a due reminder while its chat is working, then wakes the model', async () => {
+    const { conversationId } = await chat.send({ content: 'Decompile the project', attachmentIds: [], model: { providerId: 'fake', modelId: 'chatty' }, thinking: 'off' });
+    await sleep(60);
+    const reminder = scheduler.createReminder({ conversationId, delaySeconds: 600, task: 'check on the decompiling' });
+    run('UPDATE scheduled_tasks SET fire_at = ? WHERE id = ?', Date.now() - 1000, reminder.id);
+    const running = chat.isRunning.bind(chat);
+    chat.isRunning = () => true;
+    try {
+      await scheduler.tick();
+      expect(scheduler.get(reminder.id).enabled).toBe(true);
+      expect(chat.getConversation(conversationId).messages).toHaveLength(2);
+    } finally {
+      chat.isRunning = running;
+    }
+    await scheduler.tick();
+    await sleep(60);
+    const wake = chat.getConversation(conversationId).messages.at(-2)!;
+    expect(wake.role).toBe('user');
+    expect(parseReminderWakeUp(wake.content)).toMatchObject({ what: 'check on the decompiling' });
+    expect(scheduler.list().some((t) => t.id === reminder.id)).toBe(false);
+  });
+
+  it('refuses reminders used as a to-do list', async () => {
+    const { conversationId } = await chat.send({ content: 'Make a game', attachmentIds: [], model: { providerId: 'fake', modelId: 'chatty' }, thinking: 'off' });
+    await sleep(60);
+    const set = (delay_seconds: string, task: string) => createReminderTool.run({ delay_seconds, task }, { conversationId } as never);
+    await expect(set('10 seconds', 'analyze the sprites')).rejects.toThrow(/do it now/);
+    await expect(set('10 minutes', 'check the build')).resolves.toContain('in 10 min');
+    await expect(set('20 minutes', 'Check the  build')).rejects.toThrow(/already set/);
+    await set('10 minutes', 'check the download');
+    await set('10 minutes', 'check the tests');
+    await expect(set('10 minutes', 'check the logs')).rejects.toThrow(/already has 3/);
+    for (const t of scheduler.list()) if (t.reminder?.conversationId === conversationId) scheduler.delete(t.id);
   });
 
   it('refuses a reminder with nothing to do, and clamps a too-short delay', async () => {
@@ -225,7 +262,7 @@ describe('scheduled tasks', () => {
     await sleep(60);
     expect(() => scheduler.createReminder({ conversationId, delaySeconds: 60 })).toThrow(/message, a task, or an inbox/);
     const soon = scheduler.createReminder({ conversationId, delaySeconds: 1, message: 'now' });
-    expect(soon.fireAt! - Date.now()).toBeGreaterThan(5000);
+    expect(soon.fireAt! - Date.now()).toBeGreaterThan(55_000);
     scheduler.delete(soon.id);
   });
 

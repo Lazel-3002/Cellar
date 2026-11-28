@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { ChevronRight, CircleAlert, ListTree } from 'lucide-react';
 import { toast } from 'sonner';
+import { parseReminderWakeUp } from '@shared/reminder';
 import type { AgentPart, ToolPart } from '@shared/types/agent';
 import type { ChatStreamEvent, Conversation, Message } from '@shared/types/chat';
 import type { TranscriptView } from '@shared/types/code';
 import { MessageAttachments } from '@/components/chat/Attachments';
 import { CopyButton, StatsLine } from '@/components/chat/Messages';
+import { ReminderNote } from '@/components/chat/ReminderNote';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/misc';
 import { effectiveThinking, useSelectedModel } from '@/lib/hooks';
@@ -59,7 +61,8 @@ export function AgentTurn({ message, live, conversation, view = 'normal' }: Turn
   const streaming = status === 'streaming' || status === 'loading-model';
   const error = live?.error ?? message.error;
   const stats = live?.stats ?? message.stats;
-  const last = parts[parts.length - 1];
+  // Memory notices are not model output: the part being written is the last one before them.
+  const last = parts.findLast((p) => p.type !== 'memory');
   const waitingOnModel = streaming && status === 'streaming' && (!last || (last.type === 'tool' && (last.status === 'done' || last.status === 'error' || last.status === 'denied')));
   const content = parts
     .filter((p) => p.type === 'text')
@@ -71,7 +74,7 @@ export function AgentTurn({ message, live, conversation, view = 'normal' }: Turn
   const retry = async () => {
     try {
       const ref = model?.ref ?? message.model;
-      await invoke('chat:regenerate', conversation.id, message.id, ref ? { providerId: ref.providerId, modelId: ref.modelId } : undefined, model ? effectiveThinking(model.reasoningStyle, thinking) : undefined);
+      await invoke('chat:regenerate', conversation.id, message.id, ref ? { providerId: ref.providerId, modelId: ref.modelId } : undefined, model ? effectiveThinking(model, thinking) : undefined);
     } catch (err) {
       toast.error(errorText(err));
     }
@@ -81,8 +84,9 @@ export function AgentTurn({ message, live, conversation, view = 'normal' }: Turn
 
   let body: React.ReactNode;
   if (summary) {
-    const lastRound = Math.max(-1, ...parts.map((p) => p.round));
-    const finalText = streaming ? [] : parts.filter((p) => p.type === 'text' && p.round === lastRound);
+    const lastRound = Math.max(-1, ...parts.filter((p) => p.type !== 'compaction' && p.type !== 'memory').map((p) => p.round));
+    // A /compact note follows the final text; memory notices stay visible in the summary view too.
+    const finalText = streaming ? [] : parts.filter((p) => (p.type === 'text' && p.round === lastRound) || (p.type === 'compaction' && p.wholeTurn) || p.type === 'memory');
     const approvals = parts.filter((p) => p.type === 'tool' && p.status === 'awaiting-approval');
     const steps = parts.filter((p) => p.type === 'tool').length;
     const current = [...parts].reverse().find((p): p is ToolPart => p.type === 'tool');
@@ -157,10 +161,12 @@ export function AgentTurn({ message, live, conversation, view = 'normal' }: Turn
 }
 
 export function UserTurn({ message }: { message: Message }) {
+  const reminder = parseReminderWakeUp(message.content);
+  if (reminder) return <ReminderNote {...reminder} />;
   return (
     <div className="flex flex-col items-end gap-1.5 animate-fade-in">
       <MessageAttachments attachments={message.attachments} />
-      {message.content && <div className="selectable max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-foreground">{message.content}</div>}
+      {message.content && <div className="selectable max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap text-foreground">{message.content}</div>}
     </div>
   );
 }

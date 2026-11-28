@@ -1,5 +1,6 @@
 import type { ComponentType, SVGProps } from 'react';
 import {
+  AlarmClock,
   AppWindow,
   BookOpen,
   Brain,
@@ -55,6 +56,8 @@ import {
   Zap,
 } from 'lucide-react';
 import type { ConversationKind, PermissionMode, ToolPart } from '@shared/types/agent';
+import { partialJsonStrings } from '@shared/partial-json';
+import { formatDelay, parseDelaySeconds } from '@shared/reminder';
 
 export type Icon = ComponentType<SVGProps<SVGSVGElement> & { strokeWidth?: number }>;
 
@@ -110,8 +113,17 @@ export interface ToolDescription {
 
 const DOCUMENT_TOOLS: Record<string, Icon> = { create_docx: FileText, create_xlsx: Sheet, create_pptx: Presentation, create_pdf: FileText };
 
-export function describeTool(part: Pick<ToolPart, 'name' | 'args' | 'connector'>): ToolDescription {
-  const args = part.args ?? {};
+/** A call's arguments: the parsed ones, or what has arrived so far while the model is still writing them. */
+export function toolArgs(part: Pick<ToolPart, 'args' | 'argsText'>): Record<string, unknown> {
+  if (part.args) return part.args;
+  return part.argsText ? partialJsonStrings(part.argsText) : {};
+}
+
+/** Tools whose content is worth watching while the model writes it. */
+export const LIVE_WRITE_TOOLS = new Set(['write_file', 'edit_file', 'create_docx', 'create_pdf', 'run_command', 'run_background']);
+
+export function describeTool(part: Pick<ToolPart, 'name' | 'connector'> & Partial<Pick<ToolPart, 'args' | 'argsText'>>): ToolDescription {
+  const args = toolArgs({ args: part.args, argsText: part.argsText ?? '' });
   const path = text(args.path);
   if (part.connector) return { icon: Plug, done: `Used ${part.connector.name}:`, active: `Using ${part.connector.name}:`, failed: `${part.connector.name} failed:`, target: part.connector.tool };
   switch (part.name) {
@@ -127,6 +139,36 @@ export function describeTool(part: Pick<ToolPart, 'name' | 'args' | 'connector'>
       return { icon: FilePlus, done: 'Wrote', active: 'Writing', failed: "Couldn't write", target: path };
     case 'edit_file':
       return { icon: FilePen, done: 'Edited', active: 'Editing', failed: "Couldn't edit", target: path };
+    case 'multi_edit': {
+      const n = Array.isArray(args.edits) ? args.edits.length : 0;
+      return { icon: FilePen, done: 'Edited', active: 'Editing', failed: "Couldn't edit", target: path ? `${path}${n > 1 ? ` (${n} changes)` : ''}` : undefined };
+    }
+    case 'move_file':
+      return { icon: Move, done: 'Moved', active: 'Moving', failed: "Couldn't move", target: `${text(args.from)}${text(args.to) ? ` → ${text(args.to)}` : ''}` };
+    case 'delete_file':
+      return { icon: Eraser, done: 'Deleted', active: 'Deleting', failed: "Couldn't delete", target: path };
+    case 'view_image':
+      return { icon: FileImage, done: 'Looked at', active: 'Looking at', failed: "Couldn't look at", target: path };
+    case 'ask_user':
+      return { icon: HandHelping, done: 'Asked you:', active: 'Asking you:', failed: "Couldn't ask:", target: short(text(args.question), 90) };
+    case 'ask_expert':
+      return { icon: Sparkles, done: 'Asked the expert:', active: 'Asking the expert:', failed: "Couldn't ask the expert:", target: short(text(args.question), 80) };
+    case 'create_reminder': {
+      const seconds = parseDelaySeconds(args.delay_seconds);
+      const check = text(args.task) || (text(args.email_check) ? `check ${text(args.email_check)}` : '');
+      const when = seconds ? ` in ${formatDelay(seconds)}` : '';
+      return {
+        icon: AlarmClock,
+        done: check ? `Will check back${when}:` : `Will remind you${when}:`,
+        active: 'Setting a reminder:',
+        failed: "Didn't set a reminder:",
+        target: short(check || text(args.message), 72),
+      };
+    }
+    case 'list_reminders':
+      return { icon: History, done: 'Checked its reminders', active: 'Checking its reminders', failed: "Couldn't list the reminders" };
+    case 'cancel_reminder':
+      return { icon: History, done: 'Cancelled a reminder', active: 'Cancelling a reminder', failed: "Couldn't cancel the reminder" };
     case 'create_docx':
     case 'create_xlsx':
     case 'create_pptx':
@@ -137,6 +179,12 @@ export function describeTool(part: Pick<ToolPart, 'name' | 'args' | 'connector'>
     }
     case 'run_command':
       return { icon: SquareTerminal, done: 'Ran', active: 'Running', failed: 'Command failed:', target: short(text(args.command), 72) };
+    case 'run_background':
+      return { icon: SquareTerminal, done: 'Started', active: 'Starting', failed: "Couldn't start", target: short(text(args.command), 72) };
+    case 'read_background':
+      return args.stop
+        ? { icon: SquareTerminal, done: 'Stopped the background command', active: 'Stopping the background command', failed: "Couldn't stop the background command" }
+        : { icon: SquareTerminal, done: 'Checked the background command', active: 'Checking the background command', failed: "Couldn't read the background command" };
     case 'web_search':
       return { icon: Globe, done: 'Searched the web for', active: 'Searching the web for', failed: 'Web search failed for', target: text(args.query) };
     case 'web_fetch':
@@ -248,6 +296,8 @@ export function describeTool(part: Pick<ToolPart, 'name' | 'args' | 'connector'>
       return { icon: FileImage, done: 'Made a picture:', active: 'Making a picture:', failed: "Couldn't make a picture:", target: short(text(args.prompt), 60) };
     case 'edit_image':
       return { icon: FileImage, done: 'Edited the picture:', active: 'Editing the picture:', failed: "Couldn't edit the picture:", target: short(text(args.prompt), 60) };
+    case 'computer_auto':
+      return { icon: MousePointerClick, done: 'Quick-clicked toward', active: 'Quick-clicking toward', failed: "Couldn't quick-click toward", target: short(text(args.goal), 56) };
     case 'computer_screenshot':
       return { icon: Monitor, done: args.zoom ? 'Looked closer at the screen' : 'Looked at the screen', active: args.zoom ? 'Looking closer at the screen' : 'Looking at the screen', failed: "Couldn't see the screen" };
     case 'computer_click': {
@@ -284,7 +334,7 @@ export function describeTool(part: Pick<ToolPart, 'name' | 'args' | 'connector'>
       return { icon: ScanText, done: 'Read the screen', active: 'Reading the screen', failed: "Couldn't read the screen" };
     case 'computer_hand_over':
       return { icon: HandHelping, done: 'Handed over to you:', active: 'Waiting for you:', failed: "Couldn't hand over:", target: short(text(args.reason), 60) };
-    case 'call': {
+    case 'use_module': {
       const task = (args.task ?? {}) as Record<string, unknown>;
       const action = text(task.action) || text(args.action);
       return { icon: Workflow, done: 'Asked', active: 'Asking', failed: "Couldn't ask", target: `${text(args.module) || 'a module'}${action ? ` to ${action}` : ''}` };

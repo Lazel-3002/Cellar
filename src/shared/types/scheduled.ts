@@ -1,4 +1,4 @@
-import type { PermissionMode } from './agent';
+import type { ConversationKind, PermissionMode } from './agent';
 import type { ModelRef } from './models';
 
 /**
@@ -9,6 +9,8 @@ import type { ModelRef } from './models';
 export interface ReminderSpec {
   /** The conversation the reminder belongs to and posts back into. */
   conversationId: string;
+  /** Where to open it from the Scheduled page (absent on reminders set by older versions). */
+  conversationKind?: ConversationKind;
   /** Posted into the conversation when the reminder fires. */
   message?: string;
   /** Sent into the conversation as a new request when the reminder fires. */

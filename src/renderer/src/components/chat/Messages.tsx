@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, CornerDownRight, Pencil, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
+import { parseReminderWakeUp } from '@shared/reminder';
 import type { ChatStreamEvent, Conversation, Message } from '@shared/types/chat';
 import { AgentParts } from '@/components/task/AgentParts';
 import { Button } from '@/components/ui/button';
@@ -13,6 +14,7 @@ import { useFollowUps } from '@/stores/followUps';
 import { useUi } from '@/stores/ui';
 import { MessageAttachments } from './Attachments';
 import { Markdown, useSmoothStreaming } from './Markdown';
+import { ReminderNote } from './ReminderNote';
 import { ThinkingBlock } from './ThinkingBlock';
 
 function ActionButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
@@ -69,12 +71,14 @@ export function UserMessage({ message, conversation, siblings, disabled }: { mes
   const [draft, setDraft] = useState(message.content);
   const { model } = useSelectedModel();
   const thinking = useUi((s) => s.thinking);
+  const reminder = parseReminderWakeUp(message.content);
+  if (reminder) return <ReminderNote {...reminder} />;
 
   const save = async () => {
     if (!model) return toast.error('Pick a model first');
     setEditing(false);
     try {
-      await invoke('chat:edit', conversation.id, message.id, draft, model.ref, effectiveThinking(model.reasoningStyle, thinking));
+      await invoke('chat:edit', conversation.id, message.id, draft, model.ref, effectiveThinking(model, thinking));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -96,7 +100,7 @@ export function UserMessage({ message, conversation, siblings, disabled }: { mes
           </div>
         </div>
       ) : (
-        message.content && <div className="selectable max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-foreground">{message.content}</div>
+        message.content && <div className="selectable max-w-[85%] rounded-2xl bg-bubble px-4 py-2.5 text-[15px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap text-foreground">{message.content}</div>
       )}
       {!editing && (
         <div className="flex h-7 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
@@ -154,13 +158,14 @@ export function AssistantMessage({
   // Chats with tools stream ordered parts (text, thinking and tool steps) like Cowork turns.
   const parts = live?.parts ?? message.parts;
   const hasParts = !!parts && parts.length > 0;
-  const lastPart = parts?.[parts.length - 1];
+  // Memory notices are not model output: the part being written is the last one before them.
+  const lastPart = parts?.findLast((p) => p.type !== 'memory');
   const waitingOnModel = hasParts && status === 'streaming' && lastPart?.type === 'tool' && ['done', 'error', 'denied'].includes(lastPart.status);
 
   const retry = async () => {
     try {
       const ref = model?.ref ?? message.model;
-      await invoke('chat:regenerate', conversation.id, message.id, ref ? { providerId: ref.providerId, modelId: ref.modelId } : undefined, model ? effectiveThinking(model.reasoningStyle, thinking) : undefined);
+      await invoke('chat:regenerate', conversation.id, message.id, ref ? { providerId: ref.providerId, modelId: ref.modelId } : undefined, model ? effectiveThinking(model, thinking) : undefined);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -235,7 +240,7 @@ function FollowUpChips({ conversationId, messageId }: { conversationId: string; 
     clear(messageId);
     if (edit || !model) return setPendingPrompt(question);
     try {
-      await invoke('chat:send', { conversationId, content: question, attachmentIds: [], model: model.ref, thinking: effectiveThinking(model.reasoningStyle, thinking) });
+      await invoke('chat:send', { conversationId, content: question, attachmentIds: [], model: model.ref, thinking: effectiveThinking(model, thinking) });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { CircleAlert, CircleCheck, Clock, Ellipsis, FolderOpen, LoaderCircle, MessageSquare, Pencil, Play, Plus, Trash, Workflow } from 'lucide-react';
+import { AlarmClock, CircleAlert, CircleCheck, Clock, Ellipsis, FolderOpen, LoaderCircle, MessageSquare, Pencil, Play, Plus, Trash, Workflow, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { PermissionMode } from '@shared/types/agent';
 import type { ModelRef } from '@shared/types/models';
@@ -16,6 +16,7 @@ import { invoke } from '@/lib/ipc';
 import { useModels, useProjects, useScheduled, useScheduledRuns, useSettings } from '@/lib/queries';
 import { conversationRoute } from '@/lib/tasks';
 import { cn, relativeTime } from '@/lib/utils';
+import { formatDelay } from '@shared/reminder';
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -288,9 +289,55 @@ function RunHistory({ taskId }: { taskId?: string }) {
   );
 }
 
+/** Reminders models are still waiting on. They are not the user's tasks: one line each, gone once delivered. */
+function Reminders({ reminders }: { reminders: ScheduledTask[] }) {
+  const [, setNow] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  if (reminders.length === 0) return null;
+  return (
+    <section className="mt-8" data-testid="reminders">
+      <h2 className="mb-2 text-[13px] font-medium text-muted-foreground">Ongoing reminders</h2>
+      <div className="divide-y divide-divider overflow-hidden rounded-xl border border-divider bg-card">
+        {reminders.map((task) => {
+          const left = ((task.fireAt ?? 0) - Date.now()) / 1000;
+          return (
+            <div key={task.id} className="flex items-center gap-2.5 px-4 py-2" data-testid="reminder-row">
+              <AlarmClock className="size-3.5 shrink-0 text-muted-foreground" />
+              <Link
+                to={conversationRoute(task.reminder!.conversationKind ?? 'chat')}
+                params={{ conversationId: task.reminder!.conversationId }}
+                className="min-w-0 flex-1 truncate text-[13px] hover:underline"
+                title={task.prompt}
+              >
+                {task.name}
+              </Link>
+              <span className="shrink-0 text-[12px] text-muted-foreground" title={task.fireAt ? formatWhen(task.fireAt) : undefined}>
+                {left > 0 ? `in ${formatDelay(left)}` : 'when the chat is free'}
+              </span>
+              <button
+                aria-label={`Cancel reminder ${task.name}`}
+                title="Cancel"
+                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground"
+                onClick={() => void invoke('scheduled:delete', task.id).catch((err) => toast.error(errorText(err)))}
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function ScheduledPage() {
   const navigate = useNavigate();
-  const { data: tasks = [], isLoading } = useScheduled();
+  const { data: all = [], isLoading } = useScheduled();
+  const tasks = useMemo(() => all.filter((t) => !t.oneShot), [all]);
+  const reminders = useMemo(() => all.filter((t) => t.oneShot && t.enabled && t.reminder).sort((a, b) => (a.fireAt ?? 0) - (b.fireAt ?? 0)), [all]);
   const { data: settings } = useSettings();
   const [editing, setEditing] = useState<ScheduledTask | null>(null);
   const [open, setOpen] = useState(false);
@@ -343,14 +390,14 @@ export function ScheduledPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[14.5px] font-medium">{task.name}</span>
-                      <Badge tone="outline">{task.reminder ? 'Reminder' : task.kind === 'task' ? 'Cowork' : 'Chat'}</Badge>
+                      <Badge tone="outline">{task.kind === 'task' ? 'Cowork' : 'Chat'}</Badge>
                       {task.lastStatus === 'error' && <Badge tone="danger">Last run failed</Badge>}
                       {task.lastStatus === 'running' && <Badge tone="brand">Running</Badge>}
                     </div>
                     <p className="mt-0.5 line-clamp-1 text-[12.5px] text-muted-foreground">{task.prompt}</p>
                     <div className="mt-1 text-[12px] text-muted-foreground">
-                      {task.oneShot ? (task.enabled ? 'Once' : 'Once · already fired') : <CronLabel cron={task.cron} />}
-                      {task.enabled && task.nextRunAt ? ` · ${task.oneShot ? 'at' : 'next'} ${formatWhen(task.nextRunAt)}` : task.enabled || task.oneShot ? '' : ' · paused'}
+                      <CronLabel cron={task.cron} />
+                      {task.enabled && task.nextRunAt ? ` · next ${formatWhen(task.nextRunAt)}` : task.enabled ? '' : ' · paused'}
                       {task.lastRunAt ? ` · last ran ${relativeTime(task.lastRunAt)}` : ''}
                     </div>
                   </div>
@@ -365,18 +412,15 @@ export function ScheduledPage() {
                       </button>
                     </MenuTrigger>
                     <MenuContent align="end">
-                      {/* A reminder's schedule is a single instant, not a cron expression, so the editor has nothing to edit. */}
-                      {!task.oneShot && (
-                        <MenuItem
-                          icon={<Pencil />}
-                          onSelect={() => {
-                            setEditing(task);
-                            setOpen(true);
-                          }}
-                        >
-                          Edit
-                        </MenuItem>
-                      )}
+                      <MenuItem
+                        icon={<Pencil />}
+                        onSelect={() => {
+                          setEditing(task);
+                          setOpen(true);
+                        }}
+                      >
+                        Edit
+                      </MenuItem>
                       <MenuItem icon={<Clock />} onSelect={() => setHistoryFor(historyFor === task.id ? undefined : task.id)}>
                         {historyFor === task.id ? 'Hide history' : 'Run history'}
                       </MenuItem>
@@ -396,6 +440,8 @@ export function ScheduledPage() {
             ))}
           </div>
         )}
+
+        <Reminders reminders={reminders} />
 
         {tasks.length > 0 && !selected && (
           <section className="mt-8">

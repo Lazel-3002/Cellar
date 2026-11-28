@@ -7,12 +7,14 @@
  * opens the app.
  *
  * Reminders a model sets for itself (`create_reminder`) are one-shot rows in the same table: they have
- * a `fire_at` instant instead of a cron schedule, carry what to do in `reminder`, and turn themselves
- * off once they have fired. Riding on the same machinery is the point — a reminder then survives the
- * session that made it, the app being quit, and the machine sleeping, with no second scheduler.
+ * a `fire_at` instant instead of a cron schedule and carry what to do in `reminder`. Riding on the same
+ * machinery is the point — a reminder then survives the session that made it, the app being quit, and
+ * the machine sleeping, with no second scheduler. Unlike a task, a reminder waits until its chat is
+ * idle, keeps no run history and is deleted once delivered.
  */
 import { readFile, writeFile } from 'node:fs/promises';
-import type { PermissionMode } from '@shared/types/agent';
+import { reminderWakeUp } from '@shared/reminder';
+import type { ConversationKind, PermissionMode } from '@shared/types/agent';
 import type { ModelEntry, ModelRef } from '@shared/types/models';
 import type { ReminderSpec, ScheduledRun, ScheduledRunStatus, ScheduledTask, ScheduledTaskInput } from '@shared/types/scheduled';
 import { chat, type TurnFinished } from '../chat/orchestrator';
@@ -30,9 +32,11 @@ const log = logger('scheduled');
 const TICK_MS = 20_000;
 /** Later than this after the scheduled time, a run counts as a catch-up. */
 const CATCH_UP_AFTER_MS = 3 * 60_000;
-/** Reminder bounds: below 10s there is nothing to remind about, above a month is a scheduled task. */
-export const MIN_REMINDER_SECONDS = 10;
+/** Reminder bounds: under a minute is work to do now, above a month is a scheduled task. */
+export const MIN_REMINDER_SECONDS = 60;
 export const MAX_REMINDER_SECONDS = 31 * 24 * 60 * 60;
+/** Waiting reminders one chat may hold at once. */
+export const MAX_PENDING_REMINDERS = 3;
 
 /** What a model is asked when a reminder says to check an inbox. */
 export function emailCheckPrompt(inbox: string, since: number): string {
@@ -124,11 +128,16 @@ class Scheduler {
   /** conversationId → run id, for runs whose turn is still going. */
   private active = new Map<string, string>();
   private firing = new Set<string>();
+  /** Conversations a reminder is being delivered to right now, before their turn shows as running. */
+  private delivering = new Set<string>();
 
   init(): void {
     // Runs that were going when Cellar quit did not finish.
     run("UPDATE scheduled_runs SET status = 'stopped', finished_at = ? WHERE status IN ('running', 'waiting')", Date.now());
     chat.onTurnFinished((event) => this.finished(event));
+    // Reminders that already fired (older versions kept them as switched-off rows).
+    run('DELETE FROM scheduled_runs WHERE task_id IN (SELECT id FROM scheduled_tasks WHERE one_shot = 1 AND enabled = 0)');
+    run('DELETE FROM scheduled_tasks WHERE one_shot = 1 AND enabled = 0');
     this.timer = setInterval(() => void this.tick(), TICK_MS);
     this.timer.unref();
     setTimeout(() => void this.tick(), 5000).unref();
@@ -257,13 +266,16 @@ class Scheduler {
       const oneShot = row.one_shot === 1;
       const due = oneShot ? row.fire_at : nextFire(row.cron, row.last_fire_at ?? row.created_at);
       if (due === null || due > now || this.firing.has(row.id)) continue;
+      const task = toTask(row);
+      // A reminder never interrupts: it stays armed until its chat has finished what it is doing.
+      const target = task.reminder?.conversationId;
+      if (target && (this.delivering.has(target) || chat.isRunning(target))) continue;
       // A one-shot reminder turns itself off before it runs, so a slow run can never fire it twice.
       if (oneShot) run('UPDATE scheduled_tasks SET enabled = 0, last_fire_at = ? WHERE id = ?', now, row.id);
       else run('UPDATE scheduled_tasks SET last_fire_at = ? WHERE id = ?', now, row.id);
       fired = true;
-      const task = toTask(row);
       const trigger = now - due > CATCH_UP_AFTER_MS ? 'catch-up' : 'schedule';
-      const work = task.reminder ? this.fireReminder(task, task.reminder, trigger) : this.fire(task, trigger);
+      const work = task.reminder ? this.fireReminder(task, task.reminder) : this.fire(task, trigger);
       await work.catch((err) => log.error('scheduled run failed', row.name, errorMessage(err)));
     }
     // A fired task's last_fire_at moved, which changes when it (and so the OS wake job) is next due.
@@ -284,7 +296,8 @@ class Scheduler {
       emailCheck: input.emailCheck?.trim() || undefined,
     };
     if (!spec.message && !spec.task && !spec.emailCheck) throw new Error('A reminder needs a message, a task, or an inbox to check.');
-    const name = (spec.message ?? spec.task ?? `Check ${spec.emailCheck}`).replace(/\s+/g, ' ').trim().slice(0, 80) || 'Reminder';
+    spec.conversationKind = get<{ kind: ConversationKind }>('SELECT kind FROM conversations WHERE id = ?', spec.conversationId)?.kind ?? 'chat';
+    const name = (spec.task ?? spec.message ?? `Check ${spec.emailCheck}`).replace(/\s+/g, ' ').trim().slice(0, 80) || 'Reminder';
     const id = newId();
     const now = Date.now();
     const at = new Date(fireAt);
@@ -314,7 +327,8 @@ class Scheduler {
   private armSoon(): void {
     if (this.soonTimer) clearTimeout(this.soonTimer);
     this.soonTimer = null;
-    const soonest = get<{ fire_at: number }>('SELECT fire_at FROM scheduled_tasks WHERE enabled = 1 AND one_shot = 1 AND fire_at IS NOT NULL ORDER BY fire_at LIMIT 1');
+    // Overdue ones are waiting for a busy chat; the turn ending (or the next tick) delivers them.
+    const soonest = get<{ fire_at: number }>('SELECT fire_at FROM scheduled_tasks WHERE enabled = 1 AND one_shot = 1 AND fire_at > ? ORDER BY fire_at LIMIT 1', Date.now());
     if (!soonest) return;
     const wait = soonest.fire_at - Date.now();
     if (wait > 5 * 60_000) return;
@@ -326,38 +340,40 @@ class Scheduler {
   }
 
   /**
-   * Deliver a reminder into the conversation it came from: a note the user reads, a request the
-   * model answers, or an inbox summary (which is a request too — Cellar has no mail client of its
-   * own, so the model reads the inbox through whatever email connector the user has set up).
+   * Deliver a reminder into the conversation it came from: a note the user reads, or a wake-up the
+   * model answers (an inbox summary is one too — Cellar has no mail client of its own, so the model
+   * reads the inbox through whatever email connector the user has set up). Delivered once, then gone.
    */
-  private async fireReminder(task: ScheduledTask, spec: ReminderSpec, trigger: ScheduledRun['trigger']): Promise<{ conversationId: string | null; runId: string }> {
-    const runId = newId();
-    const startedAt = Date.now();
-    run('INSERT INTO scheduled_runs (id, task_id, conversation_id, trigger, status, started_at) VALUES (?, ?, ?, ?, ?, ?)', runId, task.id, spec.conversationId, trigger, 'running', startedAt);
-    run("UPDATE scheduled_tasks SET last_run_at = ?, last_status = 'running' WHERE id = ?", startedAt, task.id);
-    this.changed();
+  private async fireReminder(task: ScheduledTask, spec: ReminderSpec): Promise<{ conversationId: string | null }> {
+    const { conversationId } = spec;
+    const request = spec.task ?? (spec.emailCheck ? emailCheckPrompt(spec.emailCheck, task.createdAt) : null);
+    const conversationKind = spec.conversationKind ?? 'chat';
+    this.delivering.add(conversationId);
     try {
-      if (!chat.conversationExists(spec.conversationId)) throw new Error('The conversation this reminder belongs to is gone.');
-      const request = spec.task ?? (spec.emailCheck ? emailCheckPrompt(spec.emailCheck, task.createdAt) : null);
-      if (spec.message) chat.postNote(spec.conversationId, spec.message);
+      // The chat was deleted: there is nobody left to remind.
+      if (!chat.conversationExists(conversationId)) return { conversationId: null };
       if (!request) {
-        this.complete(runId, task.id, 'done');
-        bus.emit('tasks:notify', { conversationId: spec.conversationId, conversationKind: 'chat', kind: 'done', title: 'Reminder', body: spec.message!.slice(0, 180) });
-        return { conversationId: spec.conversationId, runId };
+        chat.postNote(conversationId, `⏰ Reminder: ${spec.message}`);
+        bus.emit('tasks:notify', { conversationId, conversationKind, kind: 'done', title: 'Reminder', body: spec.message!.slice(0, 180) });
+        return { conversationId };
       }
       // Continue with the model the conversation was using, falling back to whatever is available.
-      const previous = chat.getConversation(spec.conversationId).conversation.model ?? null;
+      const previous = chat.getConversation(conversationId).conversation.model ?? null;
       const entry = await this.pickModel({ ...task, model: task.model ?? previous }).catch(() => this.pickModel({ ...task, model: null }));
-      await chat.send({ conversationId: spec.conversationId, content: request, attachmentIds: [], model: entry.ref, thinking: entry.reasoningStyle === 'effort' || entry.reasoningStyle === 'effort-off' ? 'medium' : entry.reasoningStyle === 'none' ? 'off' : 'on' });
-      this.active.set(spec.conversationId, runId);
-      log.info(`reminder "${task.name}" fired (${trigger})`, entry.displayName);
-      this.changed();
-      return { conversationId: spec.conversationId, runId };
+      const content = reminderWakeUp(request, (Date.now() - task.createdAt) / 1000);
+      await chat.send({ conversationId, content, attachmentIds: [], model: entry.ref, thinking: entry.reasoningStyle === 'effort' || entry.reasoningStyle === 'effort-off' ? 'medium' : entry.reasoningStyle === 'none' ? 'off' : 'on' });
+      log.info(`reminder "${task.name}" fired`, entry.displayName);
+      bus.emit('tasks:notify', { conversationId, conversationKind, kind: 'done', title: 'Reminder', body: task.name });
+      return { conversationId };
     } catch (err) {
       const message = errorMessage(err);
-      this.complete(runId, task.id, 'error', message);
-      bus.emit('tasks:notify', { conversationId: spec.conversationId, conversationKind: 'chat', kind: 'error', title: `Reminder "${task.name}" could not run`, body: message });
+      // Say so in the chat: the reminder is about to disappear from the list.
+      chat.postNote(conversationId, `⏰ A reminder could not run: ${task.name}\n\n${message}`);
+      bus.emit('tasks:notify', { conversationId, conversationKind, kind: 'error', title: `Reminder "${task.name}" could not run`, body: message });
       throw err;
+    } finally {
+      this.delivering.delete(conversationId);
+      this.delete(task.id);
     }
   }
 
@@ -417,7 +433,8 @@ class Scheduler {
       run('UPDATE scheduled_tasks SET enabled = 0 WHERE id = ?', task.id);
       void this.resyncOsWakeJob();
     }
-    const { conversationId } = task.reminder ? await this.fireReminder(task, task.reminder, 'manual') : await this.fire(task, 'manual');
+    if (task.reminder && chat.isRunning(task.reminder.conversationId)) throw new Error('That chat is still working. The reminder will arrive when it is done.');
+    const { conversationId } = task.reminder ? await this.fireReminder(task, task.reminder) : await this.fire(task, 'manual');
     return { conversationId };
   }
 
@@ -429,6 +446,8 @@ class Scheduler {
   }
 
   private finished(event: TurnFinished): void {
+    // A reminder that came due while this chat was busy can go out now.
+    setTimeout(() => void this.tick(), 500).unref();
     const runId = this.active.get(event.conversationId);
     if (!runId) return;
     this.active.delete(event.conversationId);
