@@ -4,7 +4,9 @@ import { app, BrowserWindow, dialog, shell } from 'electron';
 import { z } from 'zod';
 import type { AppInfo } from '@shared/ipc-contract';
 import { Workspace } from '../agent/workspace';
+import { apiServer } from '../api/local-server';
 import { registerBenchHandlers } from '../bench/ipc';
+import { registerTrainHandlers } from '../train/ipc';
 import { registerBrowserHandlers } from '../browser/ipc';
 import { registerChangesHandlers } from '../code/changes';
 import { registerComputerHandlers } from '../computer/ipc';
@@ -15,8 +17,12 @@ import { snapshotChangeSet, snapshotDiscardFile, snapshotFileDiff } from '../cod
 import { deleteSnapshots } from '../code/snapshots';
 import { registerTerminalHandlers, terminals } from '../code/terminal';
 import { attachmentFromBytes, attachmentsFromPaths } from '../chat/attachments';
+import { exportConversation } from '../chat/export';
 import { chat } from '../chat/orchestrator';
-import { deleteConversations, listConversations, searchMessages } from '../db/chat-store';
+import { conversationTitles, deleteConversations, listConversations, searchMessages } from '../db/chat-store';
+import { LlamaCppProvider } from '../providers/llamacpp/engine';
+import { kvStore, runKvCleanup } from '../providers/llamacpp/kv';
+import type { KvCacheSummary } from '@shared/types/kvcache';
 import { getUsageStats } from '../db/usage-stats';
 import { deleteProviderConfig, listProviderConfigs, saveProviderConfig, toPublicConfig } from '../db/provider-configs';
 import { downloads } from '../hub/downloads';
@@ -40,6 +46,7 @@ import { registerDesignHandlers } from '../design/ipc';
 import { registerMathHandlers } from '../math/ipc';
 import { registerStudyHandlers } from '../study/ipc';
 import { registerImageHandlers } from '../image/ipc';
+import { registerVoiceAnywhereHandlers } from '../voice/anywhere/ipc';
 import { registerM4Handlers } from './m4-handlers';
 import { handle } from './register';
 
@@ -49,7 +56,7 @@ const thinking = z.enum(['off', 'on', 'low', 'medium', 'high']);
 const permissionMode = z.enum(['ask', 'auto-edits', 'plan']);
 
 const codeStartSchema = z.object({
-  folder: z.string().min(1).max(4096),
+  folder: z.string().min(1).max(4096).nullable(),
   mode: z.enum(['ask', 'plan', 'code']),
   autoAcceptEdits: z.boolean(),
   worktree: z.boolean(),
@@ -82,6 +89,26 @@ const sendSchema = z.object({
 });
 
 const approvalSchema = z.object({ action: z.enum(['allow', 'allow-all', 'deny']), feedback: z.string().max(4000).optional() });
+
+/** What is saved on disk, with the title of each conversation it belongs to. */
+async function kvSummary(): Promise<KvCacheSummary> {
+  const files = await kvStore().list();
+  const titles = conversationTitles([...new Set(files.map((f) => f.key))]);
+  return {
+    entries: files.map((f) => ({
+      conversationId: f.key,
+      title: titles[f.key],
+      modelId: f.modelId,
+      tokens: f.tokens,
+      bytes: f.bytes,
+      savedAt: f.savedAt,
+      lastUsedAt: f.lastUsedAt,
+      pinned: f.pinned,
+      restoredMs: f.restoredMs,
+    })),
+    totalBytes: files.reduce((sum, f) => sum + f.bytes, 0),
+  };
+}
 
 function focusedWindow(): BrowserWindow | undefined {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
@@ -215,6 +242,10 @@ export function registerIpcHandlers(): void {
     return next;
   });
 
+  handle('apiServer:status', async () => {
+    await apiServer.sync();
+    return apiServer.status();
+  });
   handle('providers:status', (refresh) => providers.statusAll(refresh));
   handle('providers:configs', () => listProviderConfigs().map(toPublicConfig));
   handle('providers:save', async (input) => {
@@ -242,6 +273,30 @@ export function registerIpcHandlers(): void {
   handle('models:load', (ref, config) => models.loadModel(modelRef.parse(ref), config));
   handle('models:unload', (ref) => models.unloadModel(modelRef.parse(ref)));
   handle('models:loaded', () => models.loadedModels());
+  handle('kv:list', () => kvSummary());
+  handle('kv:remove', async (conversationId) => {
+    await kvStore().removeConversations([z.string().min(1).parse(conversationId)]);
+    return kvSummary();
+  });
+  handle('kv:removeAll', async () => {
+    await kvStore().removeAll();
+    return kvSummary();
+  });
+  handle('kv:pin', async (conversationId, pinned) => {
+    await kvStore().setPinned(z.string().min(1).parse(conversationId), !!pinned);
+    return kvSummary();
+  });
+  handle('kv:save', async (conversationId) => {
+    const id = z.string().min(1).parse(conversationId);
+    const llama = providers.get('llamacpp');
+    if (llama instanceof LlamaCppProvider) await llama.saveContext(id);
+    await kvStore().setPinned(id, true);
+    return kvSummary();
+  });
+  handle('kv:cleanup', async () => {
+    await runKvCleanup();
+    return kvSummary();
+  });
   handle('models:savePreset', (ref, preset) => models.saveModelPreset(modelRef.parse(ref), preset));
   handle('models:resetPreset', (ref) => models.resetModelPreset(modelRef.parse(ref)));
   handle('models:delete', (ref) => models.deleteModel(modelRef.parse(ref)));
@@ -273,6 +328,7 @@ export function registerIpcHandlers(): void {
   );
   handle('chat:edit', (conversationId, messageId, content, model, level) => chat.edit(conversationId, messageId, content, modelRef.parse(model), thinking.parse(level)));
   handle('chat:stop', (messageId) => chat.stop(messageId));
+  handle('chat:compact', (conversationId, focus) => chat.compact(String(conversationId), typeof focus === 'string' ? focus.slice(0, 2000) : ''));
   handle('chat:switchBranch', (conversationId, messageId) => chat.switchBranch(conversationId, messageId));
   handle('chat:rename', (id, title) => chat.rename(id, title));
   handle('chat:star', (id, starred) => chat.setStarred(id, starred));
@@ -290,6 +346,8 @@ export function registerIpcHandlers(): void {
   handle('chat:updateSettings', (id, next) => chat.updateSettings(id, next));
   handle('chat:search', (query, limit) => searchMessages(query, limit));
   handle('chat:discardIncognito', (id) => chat.discardIncognito(id));
+  handle('chat:saveIncognito', (id) => chat.saveIncognito(z.string().min(1).parse(id)));
+  handle('chat:export', (id, format) => exportConversation(z.string().min(1).parse(id), z.enum(['markdown', 'json']).parse(format)));
   handle('chat:activeStreams', () => chat.activeStreams());
   /** /context command: returns the context window breakdown for a conversation. */
   handle('chat:contextInfo', (conversationId) => chat.contextInfo(conversationId ? z.string().min(1).parse(conversationId) : undefined));
@@ -380,4 +438,6 @@ export function registerIpcHandlers(): void {
   registerStudyHandlers();
   registerImageHandlers();
   registerBenchHandlers();
+  registerTrainHandlers();
+  registerVoiceAnywhereHandlers();
 }

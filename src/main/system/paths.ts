@@ -40,6 +40,8 @@ export interface CellarPaths {
   claudeSkills: string;
   /** Snapshot of enabled scheduled tasks, rewritten whenever they change; survives Cellar being fully quit. */
   scheduledRegistry: string;
+  /** Saved conversation contexts (llama.cpp KV cache files), so a conversation is not re-read after its model unloads. */
+  kvCache: string;
 }
 
 let current: CellarPaths | null = null;
@@ -79,6 +81,7 @@ export function initPaths(userData: string, artifactRuntimeDir: string): CellarP
     claudeDesktopConfig: join(process.env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'Claude', 'claude_desktop_config.json'),
     claudeSkills: join(home, '.claude', 'skills'),
     scheduledRegistry: join(cellarHome, 'scheduled_tasks.json'),
+    kvCache: join(cellarHome, 'kv-cache'),
   };
   for (const dir of [current.logs, current.attachments, current.cellarHome, current.runtimes, current.tmp]) {
     mkdirSync(dir, { recursive: true });

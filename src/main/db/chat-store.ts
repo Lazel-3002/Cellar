@@ -13,6 +13,7 @@ import type {
 } from '@shared/types/chat';
 import type { ModelRef } from '@shared/types/models';
 import { safeJsonParse } from '../lib/util';
+import { removeKvForConversations } from '../providers/llamacpp/kv';
 import { all, ftsQuery, get, run, transaction } from './client';
 
 export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'currentLeafId' | 'model' | 'settings' | 'starred' | 'projectId' | 'task'>>;
@@ -383,6 +384,18 @@ export function deleteConversations(ids: string[]): void {
       run('DELETE FROM conversations WHERE id = ?', id);
     }
   });
+  // Their saved model contexts (llama.cpp KV cache files) have no use any more.
+  removeKvForConversations(ids);
+}
+
+/** Titles of the given conversations that still exist, by id. */
+export function conversationTitles(ids: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const id of ids) {
+    const row = get<{ title: string }>('SELECT title FROM conversations WHERE id = ?', id);
+    if (row) out[id] = row.title;
+  }
+  return out;
 }
 
 export function modelRefEquals(a?: ModelRef, b?: ModelRef): boolean {

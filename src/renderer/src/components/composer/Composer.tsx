@@ -9,7 +9,9 @@ import type { DesignSelection, DesignStartOptions } from '@shared/types/design';
 import type { MathSelection, MathStartOptions } from '@shared/types/math';
 import type { StudyContext } from '@shared/types/study';
 import type { MemoryUpdateResult, ToolScope } from '@shared/types/customize';
+import type { KvCacheSummary } from '@shared/types/kvcache';
 import { AttachmentImage } from '@/components/chat/Attachments';
+import { formatTokens } from '@shared/context-usage';
 import { ContextInfoPanel } from '@/components/chat/ContextInfoPanel';
 import { CodeModeMenu, nextCodeMode, type CodeModeValue } from '@/components/code/CodeModeMenu';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
@@ -17,7 +19,7 @@ import { Segmented } from '@/components/ui/form';
 import { Spinner, Tip } from '@/components/ui/misc';
 import { useDictation } from '@/lib/dictation';
 import { effectiveThinking, useSelectedModel } from '@/lib/hooks';
-import { invoke } from '@/lib/ipc';
+import { invoke, onEvent } from '@/lib/ipc';
 import { useCommands, useSettings, useVoice } from '@/lib/queries';
 import { PERMISSION_MODES } from '@/lib/tasks';
 import { cn, formatBytes } from '@/lib/utils';
@@ -37,7 +39,7 @@ export interface ComposerProps {
   autoFocus?: boolean;
   className?: string;
   onSent?: (result: SendMessageResult, kind: ConversationKind) => void;
-  /** New Code session: where it runs (null until a folder is chosen). */
+  /** New Code session: where it runs (`folder: null` makes a new one; null while a picked folder is not ready). */
   codeStart?: Omit<CodeStartOptions, 'mode' | 'autoAcceptEdits'> | null;
   /** Code session follow-ups: the session's current mode. */
   codeMode?: CodeModeValue;
@@ -73,6 +75,40 @@ const NOT_SAVED: Record<NonNullable<MemoryUpdateResult['reason']>, string> = {
 };
 
 /** /update-memory: the model reads the conversation and keeps what is worth keeping, or nothing. */
+/** /kv, /kv save, /kv clear: what is saved for this conversation, keeping it for good, or deleting it. */
+async function kvCommand(conversationId: string, args: string, saving: boolean): Promise<void> {
+  const action = args.trim().toLowerCase();
+  const mine = (summary: KvCacheSummary) => summary.entries.filter((e) => e.conversationId === conversationId);
+  const describe = (summary: KvCacheSummary) => {
+    const files = mine(summary);
+    if (!files.length) return null;
+    const tokens = Math.max(...files.map((f) => f.tokens));
+    return `${formatTokens(tokens)} tokens · ${formatBytes(files.reduce((n, f) => n + f.bytes, 0))}${files.some((f) => f.pinned) ? ' · kept (pinned)' : ''}`;
+  };
+  try {
+    if (action === 'clear' || action === 'delete') {
+      const before = mine(await invoke('kv:list'));
+      await invoke('kv:remove', conversationId);
+      toast.success(before.length ? `Deleted this conversation's saved context (${formatBytes(before.reduce((n, f) => n + f.bytes, 0))})` : 'Nothing was saved for this conversation.');
+    } else if (action === 'save' || action === 'keep' || action === 'pin') {
+      if (!saving) return void toast.error('Saving context is off. Turn on "Keep conversation context on disk" in Settings → Models first.');
+      const summary = await invoke('kv:save', conversationId);
+      const line = describe(summary);
+      if (line) toast.success('Saved and kept', { description: `${line}. The days and size limits will not delete it.` });
+      else toast.error('Nothing to save yet', { description: 'The conversation has to be loaded in a model and be at least a few thousand tokens long.' });
+    } else if (!action) {
+      const line = describe(await invoke('kv:list'));
+      toast(line ? 'Saved context' : saving ? 'Nothing saved for this conversation yet' : 'Saving context is off', {
+        description: line ?? (saving ? 'It is saved when the model unloads or something else needs it. /kv save does it now and keeps it.' : 'Turn on "Keep conversation context on disk" in Settings → Models.'),
+      });
+    } else {
+      toast.error('Use /kv, /kv save or /kv clear.');
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function updateMemoryFromChat(conversationId: string): Promise<void> {
   const id = toast.loading('Looking through this chat…');
   try {
@@ -223,6 +259,18 @@ export function Composer({
   const { data: commands = [] } = useCommands(scope);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [contextPanel, setContextPanel] = useState<ContextInfo | null>(null);
+  // The panel belongs to one chat and follows it: replies, /compact and branch switches change the numbers.
+  useEffect(() => setContextPanel(null), [conversationId]);
+  const contextOpen = !!contextPanel;
+  useEffect(() => {
+    if (!contextOpen || !conversationId) return;
+    return onEvent('chat:changed', (event) => {
+      if (event.conversationId !== conversationId) return;
+      void invoke('chat:contextInfo', conversationId).then((info) => {
+        if (info) setContextPanel((open) => (open ? info : open));
+      });
+    });
+  }, [contextOpen, conversationId]);
   const navigate = useNavigate();
   const slashQuery = /^\/[\w:-]*$/.test(text) ? text.slice(1).toLowerCase() : null;
   const slashMatches = slashQuery !== null ? commands.filter((c) => c.name.startsWith(slashQuery)).slice(0, 12) : [];
@@ -288,7 +336,7 @@ export function Composer({
     }
     if (!canSend) return;
     if (variant === 'code-home' && !codeStart) {
-      toast.error('Choose a repository or folder first');
+      toast.error("That folder isn't ready", { description: 'Wait for it to load, choose another one, or pick "New folder for this session".' });
       return;
     }
     setSending(true);
@@ -329,6 +377,30 @@ export function Composer({
         await updateMemoryFromChat(conversationId);
         return;
       }
+      if (content === text && known?.name === 'compact') {
+        if (!conversationId) {
+          toast.error('Start a conversation first, then /compact can summarize it.');
+          return;
+        }
+        clear();
+        const done = invoke('chat:compact', conversationId, commandArgs);
+        toast.promise(done, {
+          loading: 'Summarizing the conversation…',
+          success: (r) => `Conversation compacted: ${formatTokens(r.tokensBefore)} → ${formatTokens(r.tokensAfter)} tokens, ${formatTokens(Math.max(0, r.tokensBefore - r.tokensAfter))} saved`,
+          error: (err) => (err instanceof Error ? err.message : String(err)),
+        });
+        await done.catch(() => undefined);
+        return;
+      }
+      if (content === text && known?.name === 'kv') {
+        if (!conversationId) {
+          toast.error('Start a conversation first, then /kv can show its saved context.');
+          return;
+        }
+        clear();
+        await kvCommand(conversationId, commandArgs, !!settings?.kvCacheSave);
+        return;
+      }
       // /context: show context window breakdown instead of sending.
       if (content === text && known?.name === 'context') {
         const info = await invoke('chat:contextInfo', conversationId);
@@ -350,7 +422,7 @@ export function Composer({
         content,
         attachmentIds: [...attachments.map((a) => a.id), ...extra],
         model: model.ref,
-        thinking: effectiveThinking(model.reasoningStyle, thinking),
+        thinking: effectiveThinking(model, thinking),
         ...(coworkMode ? { task: { folder: coworkSkipped ? null : coworkFolder, permissionMode: homeMode } } : {}),
         // /init writes CELLAR.md, so it always starts in Code mode.
         ...(variant === 'code-home' && codeStart ? { code: { ...codeStart, ...newSessionMode, ...(commandName === '/init' ? { mode: 'code' as const } : {}) } } : {}),

@@ -39,6 +39,11 @@ export interface ChatRequest {
   onStatus: (message: string) => void;
   /** Native tool calling; omitted for plain chat. */
   tools?: ToolSchema[];
+  /**
+   * The conversation this request belongs to, for providers that can keep its context (llama.cpp's saved KV cache).
+   * Left out for helper requests (titles, memory, …) and for incognito chats, which must leave nothing behind.
+   */
+  cacheKey?: string;
 }
 
 export interface Provider {
