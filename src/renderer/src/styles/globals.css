@@ -294,7 +294,10 @@ textarea,
 /* The computer-use bar's window is transparent around the pill. */
 html.computer-pill,
 html.computer-pill body,
-html.computer-pill #root {
+html.computer-pill #root,
+html.voice-pill,
+html.voice-pill body,
+html.voice-pill #root {
   background: transparent !important;
   overflow: hidden;
 }
@@ -369,20 +372,61 @@ html.computer-pill #root {
   text-decoration-style: solid;
 }
 
-/* Smooth streaming: each new word rises out of a heavy blur (see SMOOTH_ANIMATION in Markdown.tsx). */
+/* Smooth streaming: each new word starts faint, dark and blurred, then settles into normal text.
+   Streamdown tags each word with data-sd-animate, but on every token it resets the words already
+   shown to a 0ms duration and 0ms delay, which snaps a fade that is still running to its end. So
+   the timing comes from our own variable instead, which stays the same from token to token and
+   lets each fade run out. Rise uses `top` because transforms don't apply to inline spans. */
+.cellar-smooth [data-sd-animate] {
+  position: relative;
+  animation-duration: var(--cellar-smooth-fade, 700ms);
+  animation-delay: 0ms;
+}
 @keyframes sd-cellarSmooth {
   from {
     opacity: 0;
-    filter: blur(var(--cellar-smooth-blur, 10px));
-    transform: translateY(var(--cellar-smooth-rise, 6px));
+    color: var(--cellar-smooth-start-color, #737373);
+    filter: blur(var(--cellar-smooth-blur, 6px));
+    top: var(--cellar-smooth-rise, 4px);
   }
-  60% {
-    opacity: 0.85;
-    filter: blur(calc(var(--cellar-smooth-blur, 10px) / 5));
+  /* Visible but still in the start color and soft, so the color and blur actually show. */
+  35% {
+    opacity: 0.75;
+    color: var(--cellar-smooth-start-color, #737373);
+    filter: blur(calc(var(--cellar-smooth-blur, 6px) * 0.4));
   }
   to {
     opacity: 1;
+    color: currentColor;
     filter: blur(0);
-    transform: translateY(0);
+    top: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prose-chat [data-sd-animate] {
+    animation: none !important;
+  }
+}
+
+/* Settings search: the row (or card) a result jumped to pulses once so the eye finds it. */
+.settings-flash {
+  animation: settings-flash 1.8s ease-out;
+  border-radius: 8px;
+}
+@keyframes settings-flash {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--brand) 22%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--brand) 22%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-flash {
+    animation: none;
+    background: color-mix(in srgb, var(--brand) 18%, transparent);
   }
 }

@@ -1,24 +1,28 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, FolderOpen, Plus, RefreshCw, Search, Trash } from 'lucide-react';
+import { Check, Copy, ExternalLink, FolderOpen, Pin, PinOff, Plus, RefreshCw, Search, Trash, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ComputerTestResult } from '@shared/types/computer';
+import type { KvCacheSummary } from '@shared/types/kvcache';
 import type { ProviderConfig, ProviderStatus } from '@shared/types/providers';
-import type { AppSettings } from '@shared/types/settings';
+import type { AppSettings, AppSettingsPatch } from '@shared/types/settings';
 import type { UsageRange, UsageStats } from '@shared/types/stats';
 import type { RuntimeInstallProgress, RuntimeVariant } from '@shared/types/system';
-import type { VoiceProgress, WhisperVariant } from '@shared/types/voice';
+import type { VoiceCleanup, VoiceProgress, WhisperVariant } from '@shared/types/voice';
+import { parseDictionary } from '@shared/voice-anywhere';
 import { Usage } from '@/components/shell/UsagePanel';
 import { CellarMark } from '@/components/brand/Logo';
 import { ProviderStatusDot } from '@/components/models/bits';
 import { Button } from '@/components/ui/button';
 import { Field, Input, NumberInput, Segmented, Select, Slider, Switch, Textarea } from '@/components/ui/form';
-import { Markdown, type SmoothStreaming } from '@/components/chat/Markdown';
+import { Markdown, SMOOTH_DEFAULTS, type SmoothStreaming } from '@/components/chat/Markdown';
 import { Badge, Kbd, Progress, Spinner, Tip } from '@/components/ui/misc';
+import { useDictation } from '@/lib/dictation';
 import { invoke, onEvent } from '@/lib/ipc';
 import {
   keys,
+  useApiServerStatus,
   useAppInfo,
   useBackground,
   useCheckForUpdates,
@@ -34,9 +38,13 @@ import {
   useUpdateState,
   useUsageStats,
   useVoice,
+  useVoiceAnywhere,
+  useVoiceHistory,
 } from '@/lib/queries';
 import { useSpeechVoices } from '@/lib/tts';
-import { cn, formatBytes, formatCompact, parseLocalDate } from '@/lib/utils';
+import { SETTINGS_INDEX } from '@shared/settings-index';
+import { prepare, searchSettings, type SettingsHit, type SettingsIndexEntry } from '@shared/settings-search';
+import { cn, formatBytes, formatCompact, parseLocalDate, relativeTime } from '@/lib/utils';
 
 const SECTIONS = [
   { id: 'general', label: 'General' },
@@ -56,7 +64,7 @@ const SECTIONS = [
 
 function Card({ title, description, children, actions }: { title?: string; description?: ReactNode; children: ReactNode; actions?: ReactNode }) {
   return (
-    <section className="mb-5 rounded-xl border border-divider bg-card px-5 py-2">
+    <section data-card={title} className="mb-5 rounded-xl border border-divider bg-card px-5 py-2">
       {title && (
         <div className="flex items-center justify-between gap-4 border-b border-divider py-3">
           <div>
@@ -71,18 +79,31 @@ function Card({ title, description, children, actions }: { title?: string; descr
   );
 }
 
-const SMOOTH_PREVIEW = 'Words drift in out of a soft blur as the reply streams, so nothing **pops** onto the page. Drag the sliders and watch this line replay with the new feel.';
+/** One-click looks for Smooth streaming; picking one fills every slider below. */
+const SMOOTH_PRESETS: { name: string; hint: string; v: SmoothStreaming }[] = [
+  { name: 'Smooth', hint: 'Soft fade, keeps up with the model', v: SMOOTH_DEFAULTS },
+  { name: 'Subtle', hint: 'Barely there, almost instant', v: { fadeMs: 350, staggerMs: 15, blurPx: 2, risePx: 1, unit: 'word', pace: 0, startColor: '#737373' } },
+  { name: 'Ember', hint: 'Words glow orange, then cool down', v: { fadeMs: 1000, staggerMs: 40, blurPx: 3, risePx: 2, unit: 'word', pace: 0, startColor: '#e8763a' } },
+  { name: 'Dreamy', hint: 'Slow violet haze, gently paced', v: { fadeMs: 1500, staggerMs: 60, blurPx: 12, risePx: 8, unit: 'word', pace: 18, startColor: '#8b7fd1' } },
+  { name: 'Cinematic', hint: 'Out of the dark, like film credits', v: { fadeMs: 1200, staggerMs: 90, blurPx: 16, risePx: 12, unit: 'word', pace: 12, startColor: '#2a2a2e' } },
+  { name: 'Matrix', hint: 'Green letters lock into place', v: { fadeMs: 600, staggerMs: 20, blurPx: 1, risePx: 0, unit: 'char', pace: 0, startColor: '#22c55e' } },
+  { name: 'Typewriter', hint: 'Crisp letter by letter, no blur', v: { fadeMs: 150, staggerMs: 25, blurPx: 0, risePx: 0, unit: 'char', pace: 25, startColor: '#a3a3a3' } },
+];
+
+const sameSmooth = (a: SmoothStreaming, b: SmoothStreaming) => (Object.keys(a) as (keyof SmoothStreaming)[]).every((k) => String(a[k]).toLowerCase() === String(b[k]).toLowerCase());
+
+const SMOOTH_PREVIEW ='New words drift in faint and soft, then settle into place — no more instant pop-in. Drag the sliders and watch this line replay with the new feel.';
 
 /** Sliders for how streamed text fades in, with a live preview that replays on every change. */
 function SmoothStreamingControls({ s }: { s: AppSettings }) {
   const update = useUpdateSettings();
-  const [v, setV] = useState<SmoothStreaming>({ fadeMs: s.smoothFadeMs, staggerMs: s.smoothStaggerMs, blurPx: s.smoothBlurPx, risePx: s.smoothRisePx, unit: s.smoothUnit, pace: s.smoothPace });
+  const [v, setV] = useState<SmoothStreaming>({ fadeMs: s.smoothFadeMs, staggerMs: s.smoothStaggerMs, blurPx: s.smoothBlurPx, risePx: s.smoothRisePx, unit: s.smoothUnit, pace: s.smoothPace, startColor: s.smoothFadeStartColor ?? '#737373' });
   const [shown, setShown] = useState(0);
   const [run, setRun] = useState(0);
 
   // Save a moment after the last drag instead of on every pixel.
   useEffect(() => {
-    const t = setTimeout(() => update.mutate({ smoothFadeMs: v.fadeMs, smoothStaggerMs: v.staggerMs, smoothBlurPx: v.blurPx, smoothRisePx: v.risePx, smoothUnit: v.unit, smoothPace: v.pace }), 300);
+    const t = setTimeout(() => update.mutate({ smoothFadeMs: v.fadeMs, smoothStaggerMs: v.staggerMs, smoothBlurPx: v.blurPx, smoothRisePx: v.risePx, smoothUnit: v.unit, smoothPace: v.pace, smoothFadeStartColor: v.startColor }), 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [v]);
@@ -114,20 +135,47 @@ function SmoothStreamingControls({ s }: { s: AppSettings }) {
 
   return (
     <div className="space-y-3 rounded-lg border border-border/60 bg-muted/30 p-4" data-testid="smooth-streaming-controls">
+      <div className="flex items-start gap-3">
+        <span className="w-28 shrink-0 pt-1 text-[13px] text-muted-foreground">Presets</span>
+        <div className="flex flex-wrap gap-1.5">
+          {SMOOTH_PRESETS.map((p) => {
+            const active = sameSmooth(p.v, v);
+            return (
+              <Tip key={p.name} label={p.hint}>
+                <button
+                  type="button"
+                  onClick={() => setV(p.v)}
+                  className={cn(
+                    'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px] transition-colors',
+                    active ? 'border-brand/60 bg-brand/15 text-foreground' : 'border-border/60 text-muted-foreground hover:border-border hover:text-foreground',
+                  )}
+                >
+                  <span className="size-2 rounded-full" style={{ background: p.v.startColor }} />
+                  {p.name}
+                </button>
+              </Tip>
+            );
+          })}
+        </div>
+      </div>
       <div className="flex items-center gap-3">
         <span className="w-28 shrink-0 text-[13px] text-muted-foreground">Pace</span>
         <Slider value={v.pace} min={0} max={60} step={1} onChange={(n) => setV((o) => ({ ...o, pace: n }))} />
         <span className="w-14 shrink-0 text-right text-[12px] tabular-nums text-muted-foreground">{v.pace ? `${v.pace} w/s` : 'Model'}</span>
       </div>
       {row('Fade in', v.fadeMs, 100, 2500, 50, 'ms', 'fadeMs')}
-      {row('Spacing', v.staggerMs, 0, 200, 5, 'ms', 'staggerMs')}
       {row('Blur', v.blurPx, 0, 24, 1, 'px', 'blurPx')}
       {row('Rise', v.risePx, 0, 20, 1, 'px', 'risePx')}
+      <div className="flex items-center gap-3">
+        <span className="w-28 shrink-0 text-[13px] text-muted-foreground">Start color</span>
+        <input type="color" value={v.startColor} onChange={(e) => setV((o) => ({ ...o, startColor: e.target.value }))} className="size-7 rounded border border-border/60 bg-transparent p-0.5 cursor-pointer" />
+        <span className="w-20 shrink-0 text-[12px] tabular-nums text-muted-foreground">{v.startColor}</span>
+      </div>
       <div className="flex items-center gap-3">
         <span className="w-28 shrink-0 text-[13px] text-muted-foreground">Reveal by</span>
         <Segmented size="sm" value={v.unit} onChange={(unit) => setV((o) => ({ ...o, unit }))} options={[{ value: 'word', label: 'Word' }, { value: 'char', label: 'Letter' }]} />
         <div className="ml-auto flex gap-2">
-          <Button size="sm" variant="ghost" onClick={() => setV({ fadeMs: 900, staggerMs: 45, blurPx: 10, risePx: 6, unit: 'word', pace: 12 })}>
+          <Button size="sm" variant="ghost" onClick={() => setV(SMOOTH_DEFAULTS)}>
             Reset
           </Button>
           <Button size="sm" variant="outline" onClick={() => setRun((n) => n + 1)}>
@@ -216,7 +264,7 @@ function General() {
           label="Action approval"
           description={
             s.approvalMode === 'auto'
-              ? 'Any tool call that would normally ask first (opening a page, editing a file, running a command, calling a connector, …) instead gets reviewed by a quick, separate model call with no memory of the rest of the task, which allows or denies it on its own.'
+              ? 'Any tool call that would normally ask first (opening a page, editing a file, running a command, calling a connector, …) instead gets reviewed by a quick, separate model call with no memory of the rest of the task, which allows or denies it on its own. Questions for you and risky computer steps (sending, paying, deleting, closing a window) still ask you.'
               : s.approvalMode === 'bypass'
                 ? 'Every tool call that would normally ask first runs without asking. Only turn this on for tasks you trust.'
                 : 'You approve every tool call that would normally ask first, as usual.'
@@ -240,7 +288,7 @@ function General() {
         </Field>
         <Field
           label="Delegate to other modules"
-          description="Give chats a call(module, task) tool so they can hand work to Code, Math, Design, Cowork or Voice instead of redoing it. Work that needs a model runs in its own conversation you can watch, and anything that changes files asks you first."
+          description="Give chats a use_module(module, task) tool so they can hand work to Code, Math, Design, Cowork or Voice instead of redoing it. Work that needs a model runs in its own conversation you can watch, and anything that changes files asks you first."
         >
           <Switch checked={s.moduleCalls} onCheckedChange={(v) => update.mutate({ moduleCalls: v })} />
         </Field>
@@ -251,13 +299,127 @@ function General() {
         )}
         <Field
           label="Reminders models set themselves"
-          description="Let a model schedule its own follow-up with create_reminder — a note back to you, work to pick up later, or an inbox to check. Reminders run through the same machinery as scheduled tasks, so they fire even if the chat is closed or Cellar is quit, and they appear under Scheduled where you can cancel them. Anything that runs work asks you first."
+          description="Let a model come back to a chat later with create_reminder — to check on something that takes a while, or to remind you. A reminder fires even if the chat is closed or Cellar is quit, waits until the chat is idle, and disappears once delivered. Waiting ones are listed under Scheduled, where you can cancel them. Anything that runs work asks you first."
         >
           <Switch checked={s.selfScheduling} onCheckedChange={(v) => update.mutate({ selfScheduling: v })} />
         </Field>
       </Card>
+      <ExpertCard />
       <ComputerUseCard />
       <DesktopCard />
+    </>
+  );
+}
+
+/** Ask a bigger model: off by default. The user picks the model, and whether each call shows what it sends first. */
+function ExpertCard() {
+  const { data: s } = useSettings();
+  const update = useUpdateSettings();
+  const { data: models = [] } = useModels();
+  if (!s) return null;
+  const chatModels = models.filter((m) => !m.capabilities.embedding);
+  const value = s.expertModel ? `${s.expertModel.providerId}::${s.expertModel.modelId}` : 'none';
+  const known = chatModels.some((m) => `${m.ref.providerId}::${m.ref.modelId}` === value);
+  const options = [
+    { value: 'none', label: 'Choose a model…' },
+    ...chatModels.map((m) => ({ value: `${m.ref.providerId}::${m.ref.modelId}`, label: `${m.displayName} · ${m.providerName}` })),
+    ...(!known && s.expertModel ? [{ value, label: `${s.expertModel.modelId} (not available right now)` }] : []),
+  ];
+  return (
+    <Card
+      title="Ask a bigger model"
+      description="When a local model is stuck, for example on a bug it cannot find, it can ask a stronger model for help and use the answer. Off by default, because what it asks leaves your computer."
+    >
+      <Field
+        label="Let models ask a bigger model for help"
+        description="Gives models an ask_expert tool. The question and the code the model pastes into it are sent to the model you choose below, and the answer comes back into the conversation, where you can read both. Never available in incognito chats."
+      >
+        <Switch checked={s.expertEnabled} onCheckedChange={(v) => update.mutate({ expertEnabled: v })} />
+      </Field>
+      {s.expertEnabled && (
+        <>
+          <Field
+            label="Expert model"
+            description="Any model from any connection. For a cloud model, add an OpenAI-compatible server (for example OpenAI or OpenRouter) with your API key under Connections, then pick its model here."
+          >
+            <Select
+              value={value}
+              onChange={(next) => {
+                if (next === 'none') return update.mutate({ expertModel: null });
+                const [providerId, ...rest] = next.split('::');
+                update.mutate({ expertModel: { providerId, modelId: rest.join('::') } });
+              }}
+              options={options}
+              className="w-72"
+            />
+          </Field>
+          <Field
+            label="Ask me before each call"
+            description="Shows exactly what would be sent and waits for a yes. You can allow the rest of a task from that card. Turn this off only if you trust the model to decide what leaves your computer."
+          >
+            <Switch checked={s.expertAskEachTime} onCheckedChange={(v) => update.mutate({ expertAskEachTime: v })} />
+          </Field>
+          <Field label="Most calls per task" description="Keeps a model that keeps asking from running up a bill. Each call can cost money on a cloud model.">
+            <NumberInput value={s.expertMaxCalls} min={1} max={20} onChange={(v) => v && update.mutate({ expertMaxCalls: v })} />
+          </Field>
+        </>
+      )}
+    </Card>
+  );
+}
+
+/** Computer use: who picks each click, and the decision model that can do it. */
+function DecisionFields() {
+  const { data: s } = useSettings();
+  const update = useUpdateSettings();
+  const { data: found = [] } = useQuery({ queryKey: ['computer', 'decisionModels'], queryFn: () => invoke('computer:decisionModels') });
+  if (!s) return null;
+  const mode = s.computerDecisionMode;
+  const chosen = found.some((m) => m.id === s.computerDecisionModel);
+  return (
+    <>
+      <Field
+        stacked
+        label="Who picks each click (experimental)"
+        description="A decision model is a small model that only picks from the controls on screen, which takes much less work than a chat model writing a reply. Chat model: as before. Both: the chat model plans and types, and hands plain clicking to the decision model. Decision model only: no chat model; every message where computer use is on is treated as a computer task, it types only text you put in quotes, and it cannot plan. The decision model stops before a click that looks like it sends, pays or deletes."
+      >
+        <Segmented
+          value={mode}
+          onChange={(computerDecisionMode) => update.mutate({ computerDecisionMode })}
+          options={[
+            { value: 'llm', label: 'Chat model' },
+            { value: 'hybrid', label: 'Both' },
+            { value: 'decision', label: 'Decision model only' },
+          ]}
+        />
+      </Field>
+      {mode !== 'llm' && (
+        <>
+          <Field
+            label="Decision model"
+            description={
+              found.length
+                ? chosen
+                  ? 'Needs llama.cpp b11429 or newer.'
+                  : 'Choose one. Until then the chat model does everything.'
+                : 'None in your library yet. Download one in Discover (for example ggml-org/Kev-4B-GGUF). Until then the chat model does everything.'
+            }
+          >
+            <Select
+              value={chosen ? s.computerDecisionModel! : 'none'}
+              onChange={(v) => update.mutate({ computerDecisionModel: v === 'none' ? null : v })}
+              options={[{ value: 'none', label: 'None' }, ...found.map((m) => ({ value: m.id, label: `${m.name}${m.quant ? ` · ${m.quant}` : ''}` }))]}
+              className="w-72"
+            />
+          </Field>
+          <Field label="Run it on the graphics card" description="Fast, but it takes video memory next to the chat model. Off runs it on the processor, which is much slower.">
+            <Switch checked={s.computerDecisionGpu} onCheckedChange={(v) => update.mutate({ computerDecisionGpu: v })} />
+          </Field>
+          <Field label="How sure before it acts (%)" description="Below this it stops and leaves the step to the chat model, or to you. Raise it if it clicks wrong things, lower it if it keeps stopping.">
+            <NumberInput value={s.computerDecisionConfidence} min={0} max={90} onChange={(v) => v != null && update.mutate({ computerDecisionConfidence: v })} />
+          </Field>
+        </>
+      )}
     </>
   );
 }
@@ -294,9 +456,21 @@ function ComputerUseCard() {
           <div className="py-3 text-[12.5px] leading-relaxed text-muted-foreground">
             The first step of each task asks you once. After that, anything that sends, buys, deletes, publishes or confirms still asks every time, and Cellar never types into password fields: it hands you the mouse for sign-ins. While it works, a bar at the top of the screen shows what it is doing. Move the mouse to pause it; press Stop there or <Kbd>Ctrl+Alt+Esc</Kbd> to end it.
           </div>
-          <Field label="Number the controls on screenshots" description="Cellar finds buttons, fields and links with Windows UI Automation and draws a numbered box on each, so the model can say “click 12” instead of guessing coordinates. Small models depend on this.">
-            <Switch checked={s.computerMarks} onCheckedChange={(v) => update.mutate({ computerMarks: v })} />
+          <Field label="What the model gets" description="Screenshot and controls sends the picture with a numbered list of buttons, fields and links, plus text found on screen. Screenshot only sends a clean picture for the model to read itself: much less context, but small models may misread tiny text or miss clicks. Models without vision always get the list.">
+            <Segmented
+              value={s.computerScreenMode}
+              onChange={(computerScreenMode) => update.mutate({ computerScreenMode })}
+              options={[
+                { value: 'controls', label: 'Screenshot and controls' },
+                { value: 'image', label: 'Screenshot only' },
+              ]}
+            />
           </Field>
+          {s.computerScreenMode === 'controls' && (
+            <Field label="Number the controls on screenshots" description="Cellar finds buttons, fields and links with Windows UI Automation and draws a numbered box on each, so the model can say “click 12” instead of guessing coordinates. Small models depend on this.">
+              <Switch checked={s.computerMarks} onCheckedChange={(v) => update.mutate({ computerMarks: v })} />
+            </Field>
+          )}
           <Field label="Screenshot size" description="The longest side of the screenshot the model sees. Larger reads small text better and uses more of the context window (about 900 tokens at 1280).">
             <Segmented
               value={String(s.computerScreenshotWidth)}
@@ -337,6 +511,7 @@ function ComputerUseCard() {
           <Field label="Computer-use steps" description="Actions per turn before Cellar pauses the model and asks you to say “continue”.">
             <NumberInput value={s.computerMaxSteps} min={5} max={300} onChange={(v) => v && update.mutate({ computerMaxSteps: v })} />
           </Field>
+          <DecisionFields />
           <Field stacked label="Apps Cellar never sees or touches" description="App or process names, or words from their window titles, separated by commas. Password managers are on the list to begin with.">
             <Input
               value={blocked}
@@ -475,6 +650,8 @@ function Voice() {
   };
   return (
     <>
+      <VoiceAnywhereCard s={s} update={update} whisperReady={voice.ready} />
+      {s.voiceAnywhere && <VoiceHistoryCard s={s} update={update} />}
       <Card title="Voice dictation" description="The mic button in the composer turns speech into text on this computer with whisper.cpp. Nothing is sent anywhere.">
         <Field label="Status">
           {voice.ready ? <Badge tone="success">Ready</Badge> : <Badge tone="warning">{voice.runtime ? 'Download a voice model' : 'Install whisper.cpp'}</Badge>}
@@ -569,6 +746,330 @@ const WHISPER_BUILDS: Array<{ variant: WhisperVariant; label: string; descriptio
     description: 'For the RTX 50 series (Blackwell), which the CUDA 12 build has no compiled kernels for. Needs an R580 or newer driver. Shown only while whisper.cpp is publishing a Windows x64 build of it.',
   },
 ];
+
+const CLEANUP_HELP: Record<VoiceCleanup, string> = {
+  off: 'What whisper heard goes in exactly as it heard it.',
+  rules: 'Instant, no model: filler sounds (um, ııı) go, and spacing, capitals and full stops are fixed.',
+  ai: 'A model removes fillers, applies your own corrections ("at three, no wait, four"), fixes grammar and matches the app. If it is slow or gets it wrong, the rules are used instead.',
+};
+
+function KeysLabel({ keys: combo }: { keys: string }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-0.5">
+      {combo.split('+').map((k, i) => (
+        <Kbd key={i}>{k}</Kbd>
+      ))}
+    </span>
+  );
+}
+
+/** A key combination typed as text ("Ctrl+Win"), saved when the field loses focus; a refusal puts the old one back. */
+function KeysField({ label, description, value, onSave }: { label: string; description: ReactNode; value: string; onSave: (keys: string, undo: () => void) => void }) {
+  const [keys, setKeys] = useState(value);
+  useEffect(() => setKeys(value), [value]);
+  return (
+    <Field label={label} description={description}>
+      <Input
+        value={keys}
+        onChange={(e) => setKeys(e.target.value)}
+        onBlur={() => keys !== value && onSave(keys, () => setKeys(value))}
+        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        className="w-44 font-mono"
+        aria-label={`${label} keys`}
+      />
+    </Field>
+  );
+}
+
+function VoiceAnywhereCard({ s, update, whisperReady }: { s: AppSettings; update: ReturnType<typeof useUpdateSettings>; whisperReady: boolean }) {
+  const qc = useQueryClient();
+  const { data: status } = useVoiceAnywhere();
+  const { data: models = [] } = useModels();
+  const [dictionary, setDictionary] = useState(s.voiceDictionary.join('\n'));
+  const [instructions, setInstructions] = useState(s.voiceInstructions);
+  const [mics, setMics] = useState<Array<{ value: string; label: string }>>([]);
+  const [trial, setTrial] = useState<{ heard: string; out?: string; model?: string; ms?: number } | null>(null);
+  useEffect(() => setDictionary(s.voiceDictionary.join('\n')), [s.voiceDictionary]);
+  useEffect(() => setInstructions(s.voiceInstructions), [s.voiceInstructions]);
+  useEffect(() => onEvent('voiceAnywhere:changed', () => void qc.invalidateQueries({ queryKey: keys.voiceAnywhere })), [qc]);
+  useEffect(() => {
+    if (!s.voiceAnywhere) return;
+    void navigator.mediaDevices
+      ?.enumerateDevices()
+      .then((devices) =>
+        setMics(
+          devices
+            .filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+            .map((d, i) => ({ value: d.deviceId, label: d.label || `Microphone ${i + 1}` })),
+        ),
+      )
+      .catch(() => undefined);
+  }, [s.voiceAnywhere]);
+  const save = (patch: AppSettingsPatch, onError?: () => void) =>
+    update.mutate(patch, {
+      onSuccess: () => void qc.invalidateQueries({ queryKey: keys.voiceAnywhere }),
+      onError: (err) => {
+        toast.error(err instanceof Error ? err.message : String(err));
+        onError?.();
+      },
+    });
+  const tryIt = useDictation(
+    (heard) => {
+      setTrial({ heard });
+      invoke('voiceAnywhere:cleanup', heard)
+        .then((r) => setTrial({ heard, out: r.text, model: r.model, ms: r.ms }))
+        .catch((err) => {
+          setTrial(null);
+          toast.error(err instanceof Error ? err.message : String(err));
+        });
+    },
+    (message) => toast.error(message),
+    { streaming: false },
+  );
+  const chatModels = models.filter((m) => !m.capabilities.embedding);
+  const cleanupValue = s.voiceCleanupModel ? `${s.voiceCleanupModel.providerId}::${s.voiceCleanupModel.modelId}` : 'auto';
+  const automatic = status?.cleanupModel?.automatic ? status.cleanupModel.name : null;
+
+  const badge = !status ? null : !status.supported ? (
+    <Badge tone="warning">Windows only</Badge>
+  ) : !s.voiceAnywhere ? null : !whisperReady ? (
+    <Badge tone="warning">Set up dictation below first</Badge>
+  ) : status.listening ? (
+    <Badge tone="success">Listening for the keys</Badge>
+  ) : (
+    <Badge tone="warning">{status.problem ?? 'Not listening'}</Badge>
+  );
+
+  return (
+    <Card
+      title="Voice anywhere"
+      description={
+        <>
+          Talk into any app. Hold <KeysLabel keys={s.voiceDictateKeys} /> and speak: when you let go, the words appear where your cursor is. Hold <KeysLabel keys={s.voiceAskKeys} /> to ask about what is on your screen or under the mouse (with text selected, to rewrite it), and <KeysLabel keys={s.voiceComputerKeys} /> to have it done on your computer. Speech, models and history all stay on this computer.
+        </>
+      }
+      actions={badge}
+    >
+      <Field label="Voice anywhere" description={status && !status.supported ? 'Works on Windows only for now.' : 'Cellar keeps running in the notification area while this is on.'}>
+        <Switch checked={s.voiceAnywhere} disabled={!!status && !status.supported} onCheckedChange={(voiceAnywhere) => save({ voiceAnywhere })} label="Voice anywhere" />
+      </Field>
+      {s.voiceAnywhere && (
+        <>
+          <KeysField
+            label="Dictate"
+            description="Hold, talk, let go: the words go where the cursor is. Examples: Ctrl+Win, Right Ctrl, F13, Pause."
+            value={s.voiceDictateKeys}
+            onSave={(voiceDictateKeys, undo) => save({ voiceDictateKeys }, undo)}
+          />
+          <KeysField
+            label="Ask"
+            description="Ask about the window or whatever the mouse is on (“what is this video about?”). With text selected, say how to rewrite it instead."
+            value={s.voiceAskKeys}
+            onSave={(voiceAskKeys, undo) => save({ voiceAskKeys }, undo)}
+          />
+          <KeysField
+            label="Computer use"
+            description="Have it done on your computer (“open YouTube in Firefox”). Computer use is on for that request only, and it still asks before anything that sends, buys or deletes."
+            value={s.voiceComputerKeys}
+            onSave={(voiceComputerKeys, undo) => save({ voiceComputerKeys }, undo)}
+          />
+          <Field
+            stacked
+            label="Instructions"
+            description="Your own rules for dictation, Edit, Ask and Computer use. Pressing Enter after a dictation needs the AI clean-up."
+          >
+            <Textarea
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+              onBlur={() => instructions !== s.voiceInstructions && save({ voiceInstructions: instructions })}
+              rows={3}
+              placeholder={'When you type a web address or a search, press Enter after it.\nReply to messages in the language they were written in.'}
+              className="text-[12.5px]"
+            />
+          </Field>
+          <Field label="Tap for hands-free" description="A quick tap of the keys keeps listening until you tap them again, so you do not have to hold them for a long dictation.">
+            <Switch checked={s.voiceTapToLock} onCheckedChange={(voiceTapToLock) => save({ voiceTapToLock })} />
+          </Field>
+          <Field label="Clean-up" description={CLEANUP_HELP[s.voiceCleanup]}>
+            <Segmented
+              size="sm"
+              value={s.voiceCleanup}
+              onChange={(voiceCleanup) => save({ voiceCleanup })}
+              options={[
+                { value: 'off', label: 'Off' },
+                { value: 'rules', label: 'Rules' },
+                { value: 'ai', label: 'AI' },
+              ]}
+            />
+          </Field>
+          {s.voiceCleanup === 'ai' && (
+            <>
+              <Field
+                label="Clean-up model"
+                description={
+                  status?.cleanupModel === null && !s.voiceCleanupModel
+                    ? 'No small chat model is installed (1–6 GB works best, e.g. gemma-4-E2B or qwen3:1.7b), so the rules are used. Download one, or pick any model here.'
+                    : 'Small models are quick and good enough; a bigger one follows "no wait, I mean…" corrections better.'
+                }
+              >
+                <Select
+                  value={cleanupValue}
+                  onChange={(value) => {
+                    if (value === 'auto') return save({ voiceCleanupModel: null });
+                    const [providerId, ...rest] = value.split('::');
+                    save({ voiceCleanupModel: { providerId, modelId: rest.join('::') } });
+                  }}
+                  options={[
+                    { value: 'auto', label: automatic ? `Automatic — ${automatic}` : 'Automatic' },
+                    ...chatModels.map((m) => ({ value: `${m.ref.providerId}::${m.ref.modelId}`, label: `${m.displayName} · ${m.providerName}` })),
+                  ]}
+                  className="w-64"
+                />
+              </Field>
+              <Field label="Run it on the processor" description="Keeps the graphics memory for your chat model and Image; a small model needs about 1–3 seconds there. A model that is already loaded, and the one you chat with, run as they are loaded.">
+                <Switch checked={s.voiceCleanupOnCpu} onCheckedChange={(voiceCleanupOnCpu) => save({ voiceCleanupOnCpu })} />
+              </Field>
+            </>
+          )}
+          {s.voiceCleanup !== 'off' && (
+            <Field label="Match the app" description="Casual in chat apps, full sentences in email, word for word in code editors and terminals.">
+              <Switch checked={s.voiceAppTone} onCheckedChange={(voiceAppTone) => save({ voiceAppTone })} />
+            </Field>
+          )}
+          <Field stacked label="Words to spell right" description="Names, brands and terms, one per line. whisper hears them better and the clean-up keeps them as written.">
+            <Textarea
+              value={dictionary}
+              onChange={(e) => setDictionary(e.target.value)}
+              onBlur={() => save({ voiceDictionary: parseDictionary(dictionary) })}
+              rows={3}
+              placeholder={'Cellar\nQwen\nllama.cpp'}
+              className="font-mono text-[12.5px]"
+            />
+          </Field>
+          <Field label="Put the words in by" description={s.voiceInsertMethod === 'paste' ? 'Pasting is instant; whatever was on your clipboard is put back right after.' : 'Typing key by key works where pasting is blocked, but is slower for long text.'}>
+            <Segmented
+              size="sm"
+              value={s.voiceInsertMethod}
+              onChange={(voiceInsertMethod) => save({ voiceInsertMethod })}
+              options={[
+                { value: 'paste', label: 'Pasting' },
+                { value: 'type', label: 'Typing' },
+              ]}
+            />
+          </Field>
+          <Field label="Microphone">
+            <Select value={s.voiceMicDeviceId || 'default'} onChange={(id) => save({ voiceMicDeviceId: id === 'default' ? '' : id })} options={[{ value: 'default', label: 'System default' }, ...mics]} className="w-64" />
+          </Field>
+          <Field label="Sounds" description="A short note when the microphone opens and closes.">
+            <Switch checked={s.voiceSounds} onCheckedChange={(voiceSounds) => save({ voiceSounds })} />
+          </Field>
+          <Field label="Read answers aloud" description="Answers to questions are spoken with the voice chosen under Spoken replies.">
+            <Switch checked={s.voiceSpeakAnswers} onCheckedChange={(voiceSpeakAnswers) => save({ voiceSpeakAnswers })} />
+          </Field>
+          <Field label="Not during full-screen games" description="The keys do nothing while a full-screen game, video or presentation is in front.">
+            <Switch checked={s.voiceIgnoreFullscreen} onCheckedChange={(voiceIgnoreFullscreen) => save({ voiceIgnoreFullscreen })} />
+          </Field>
+          <Field
+            stacked
+            label="Try it"
+            description="Say something and see what dictation would put in, with the clean-up above. Nothing is inserted."
+          >
+            <div className="flex flex-col gap-2">
+              <div>
+                <Button
+                  size="sm"
+                  variant={tryIt.state === 'recording' ? 'primary' : 'outline'}
+                  disabled={!whisperReady || tryIt.state === 'transcribing'}
+                  onClick={() => (tryIt.state === 'recording' ? void tryIt.stop() : void tryIt.start())}
+                >
+                  {tryIt.state === 'recording' ? 'Stop' : tryIt.state === 'transcribing' ? 'Transcribing…' : 'Start talking'}
+                </Button>
+              </div>
+              {trial && (
+                <div className="rounded-lg bg-muted px-3 py-2 text-[12.5px] leading-relaxed" data-testid="voice-try">
+                  <div className="text-muted-foreground">Heard: {trial.heard}</div>
+                  {trial.out === undefined ? (
+                    <div className="mt-1 flex items-center gap-2 text-muted-foreground">
+                      <Spinner className="size-3" /> Cleaning up…
+                    </div>
+                  ) : (
+                    <div className="mt-1">
+                      Inserts: <span className="text-foreground">{trial.out}</span>
+                      <span className="ml-2 text-[11.5px] text-muted-foreground">
+                        {trial.model ? `${trial.model}, ` : ''}
+                        {((trial.ms ?? 0) / 1000).toFixed(1)} s
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </Field>
+        </>
+      )}
+    </Card>
+  );
+}
+
+function VoiceHistoryCard({ s, update }: { s: AppSettings; update: ReturnType<typeof useUpdateSettings> }) {
+  const qc = useQueryClient();
+  const { data: items = [] } = useVoiceHistory();
+  useEffect(() => onEvent('voiceAnywhere:changed', () => void qc.invalidateQueries({ queryKey: keys.voiceHistory })), [qc]);
+  const refresh = () => void qc.invalidateQueries({ queryKey: keys.voiceHistory });
+  return (
+    <Card
+      title="History"
+      description="What Voice anywhere put in and answered, newest first. It stays on this computer; the last 500 are kept."
+      actions={
+        items.length > 0 ? (
+          <Button size="sm" variant="ghost" onClick={() => void invoke('voiceAnywhere:clearHistory').then(refresh)}>
+            Clear all
+          </Button>
+        ) : undefined
+      }
+    >
+      <Field label="Keep a history">
+        <Switch checked={s.voiceHistory} onCheckedChange={(voiceHistory) => update.mutate({ voiceHistory })} />
+      </Field>
+      {items.length === 0 ? (
+        <div className="py-3 text-[12.5px] text-muted-foreground">Nothing yet.</div>
+      ) : (
+        items.map((item) => (
+          <div key={item.id} className="group flex items-start gap-3 py-2.5" data-testid="voice-history-item">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+                <Badge tone={item.mode === 'ask' ? 'brand' : 'default'}>{item.mode === 'dictate' ? 'Dictated' : item.mode === 'edit' ? 'Edited' : 'Asked'}</Badge>
+                <span className="truncate">{item.app}</span>
+                <span>· {relativeTime(item.createdAt)}</span>
+              </div>
+              {item.mode !== 'dictate' && <div className="mt-1 line-clamp-1 text-[12px] text-muted-foreground">“{item.raw}”</div>}
+              <div className="mt-0.5 line-clamp-3 text-[13px] whitespace-pre-wrap">{item.text}</div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
+              <Tip label="Copy">
+                <Button size="sm" variant="ghost" aria-label="Copy" onClick={() => void navigator.clipboard.writeText(item.text).then(() => toast.success('Copied'))}>
+                  <Copy className="size-3.5" />
+                </Button>
+              </Tip>
+              {item.conversationId && (
+                <Tip label="Open the chat">
+                  <Button size="sm" variant="ghost" aria-label="Open the chat" onClick={() => void invoke('app:openConversation', item.conversationId!, 'chat')}>
+                    <ExternalLink className="size-3.5" />
+                  </Button>
+                </Tip>
+              )}
+              <Tip label="Delete">
+                <Button size="sm" variant="ghost" aria-label="Delete" onClick={() => void invoke('voiceAnywhere:deleteHistory', item.id).then(refresh)}>
+                  <Trash className="size-3.5" />
+                </Button>
+              </Tip>
+            </div>
+          </div>
+        ))
+      )}
+    </Card>
+  );
+}
 
 function SpokenReplies({ s, update, bar, run, busy }: {
   s: AppSettings;
@@ -791,6 +1292,102 @@ function Code() {
   );
 }
 
+/** Saved conversation context (llama.cpp's KV cache): the switch, the limits, and a list to delete from. */
+function KvCacheCard() {
+  const { data: s } = useSettings();
+  const update = useUpdateSettings();
+  const qc = useQueryClient();
+  const { data: kv } = useQuery({ queryKey: ['kv'], queryFn: () => invoke('kv:list'), staleTime: 5_000 });
+  const [confirmAll, setConfirmAll] = useState(false);
+  if (!s) return null;
+  const run = async (action: () => Promise<KvCacheSummary>) => {
+    try {
+      qc.setQueryData(['kv'], await action());
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+  // Changing a limit applies it right away, so the list shows what is left.
+  const setLimit = (patch: { kvCacheDays?: number; kvCacheMaxGB?: number }) => void update.mutateAsync(patch).then(() => run(() => invoke('kv:cleanup')));
+  const entries = kv?.entries ?? [];
+  return (
+    <Card
+      title="Saved conversation context"
+      description="llama.cpp reads a conversation from the start whenever its model has been unloaded, or another request took its place. Saving the context (the KV cache) to disk lets it pick up where it left off instead. The files are only a cache: deleting one never loses anything, it just means that conversation is read again."
+    >
+      <Field
+        label="Keep conversation context on disk"
+        description="Saves a conversation's context when its model unloads or something else needs the model, and loads it back on your next message. Short conversations are not saved. The files hold your conversations in a form the model reads, so treat the folder like your chat history. Never used in incognito chats."
+      >
+        <Switch checked={s.kvCacheSave} onCheckedChange={(v) => update.mutate({ kvCacheSave: v })} />
+      </Field>
+      <Field label="Delete after (days)" description="Saved contexts not used for this long are deleted automatically. 0 keeps them until you delete them. Pinned ones are always kept.">
+        <NumberInput value={s.kvCacheDays} min={0} max={365} onChange={(v) => setLimit({ kvCacheDays: v ?? 0 })} />
+      </Field>
+      <Field label="Size limit (GB)" description="When the saved contexts take more room than this, the least recently used are deleted first. 0 means no limit. Pinned ones are never deleted for size.">
+        <NumberInput value={s.kvCacheMaxGB} min={0} max={500} onChange={(v) => setLimit({ kvCacheMaxGB: v ?? 0 })} />
+      </Field>
+      <Field
+        stacked
+        label={entries.length ? `On disk: ${formatBytes(kv?.totalBytes)} in ${entries.length} file${entries.length === 1 ? '' : 's'}` : 'On disk: nothing saved'}
+        description={entries.length ? undefined : 'Saved contexts will appear here once saving is on and a long conversation has been unloaded.'}
+      >
+        {entries.length > 0 && (
+          <div className="space-y-1">
+            {entries.map((e) => (
+              <div key={`${e.conversationId}:${e.modelId}`} className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-hover">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13.5px]">{e.title || 'Deleted conversation'}</div>
+                  <div className="truncate text-[12px] text-muted-foreground">
+                    {formatCompact(e.tokens)} tokens · {formatBytes(e.bytes)} · used {relativeTime(e.lastUsedAt)}
+                    {e.restoredMs !== undefined ? ` · last restore ${e.restoredMs < 1000 ? `${e.restoredMs} ms` : `${(e.restoredMs / 1000).toFixed(1)} s`}` : ''}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={e.pinned ? 'Unpin' : 'Pin: keep this one'}
+                  title={e.pinned ? 'Pinned: kept whatever its age. Click to unpin.' : 'Pin: keep this one whatever its age'}
+                  onClick={() => void run(() => invoke('kv:pin', e.conversationId, !e.pinned))}
+                >
+                  {e.pinned ? <PinOff className="size-4" /> : <Pin className="size-4 opacity-60" />}
+                </Button>
+                <Button size="sm" variant="ghost" aria-label="Delete saved context" title="Delete" onClick={() => void run(() => invoke('kv:remove', e.conversationId))}>
+                  <Trash className="size-4" />
+                </Button>
+              </div>
+            ))}
+            <div className="pt-2">
+              {confirmAll ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-[12.5px] text-muted-foreground">Delete all {entries.length} saved contexts, pinned ones too?</span>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => {
+                      setConfirmAll(false);
+                      void run(() => invoke('kv:removeAll'));
+                    }}
+                  >
+                    Delete all
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmAll(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              ) : (
+                <Button size="sm" variant="outline" onClick={() => setConfirmAll(true)}>
+                  <Trash className="size-3.5" /> Delete all
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </Field>
+    </Card>
+  );
+}
+
 function Models() {
   const { data: s } = useSettings();
   const update = useUpdateSettings();
@@ -819,6 +1416,20 @@ function Models() {
           <NumberInput value={s.maxLoadedModels} min={1} max={8} onChange={(v) => v && update.mutate({ maxLoadedModels: v })} />
         </Field>
       </Card>
+      <Card title="Context window" description="What happens as a conversation or task approaches the model's context length. Applies to chats, Cowork, Code, Design, Math and Study.">
+        <Field
+          label="Auto-compact"
+          description="Summarize the older part of the conversation before the window fills, so work carries on instead of stopping with a context-size error. Cellar also corrects its token estimates from what the model reports, and if a request is still refused as too big it compacts and sends it again. Off: summarizing only happens once a request would no longer fit. You can always run /compact yourself."
+        >
+          <Switch checked={s.autoCompact} onCheckedChange={(v) => update.mutate({ autoCompact: v })} />
+        </Field>
+        {s.autoCompact && (
+          <Field label="Compact at (% of context)" description="Lower compacts earlier (more room, more summarizing); higher waits longer. Small context windows are limited by the space kept for the reply anyway.">
+            <NumberInput value={s.autoCompactThreshold} min={40} max={95} onChange={(v) => v && update.mutate({ autoCompactThreshold: v })} />
+          </Field>
+        )}
+      </Card>
+      <KvCacheCard />
       <Card title="Project knowledge search" description="With an embedding model, large project files are searched by meaning as well as by keywords.">
         <Field
           label="Embedding model"
@@ -1084,6 +1695,42 @@ function ConnectionRow({ config, status }: { config: ProviderConfig; status?: Pr
   );
 }
 
+function ApiServerCard() {
+  const qc = useQueryClient();
+  const { data: s } = useSettings();
+  const update = useUpdateSettings();
+  const { data: status } = useApiServerStatus();
+  if (!s) return null;
+  const refresh = () => void qc.invalidateQueries({ queryKey: ['api-server'] });
+  const change = (patch: AppSettingsPatch) => update.mutate(patch, { onSuccess: () => window.setTimeout(refresh, 400) });
+  const portState = (port: number) => status?.listeners.find((l) => l.port === port);
+  const portNote = (port: number) => {
+    if (!s.apiServer || !port) return null;
+    const l = portState(port);
+    if (!l) return <span className="text-muted-foreground">Starting…</span>;
+    return l.state === 'listening' ? <span className="text-success">Listening on 127.0.0.1:{port}</span> : <span className="text-danger">{l.message}</span>;
+  };
+  return (
+    <Card
+      title="Local API server"
+      description="Let other apps on this computer use the models you have in Cellar. They find it the way they find Ollama or LM Studio, so apps that scan for those (or offer an OpenAI-compatible URL) see your models without setup."
+    >
+      <Field label="Share my models with other apps" description="Listens on this computer only (never the network) and loads a model on demand when an app asks for it. Only models Cellar runs itself are shared, not ones from a running Ollama or LM Studio.">
+        <Switch checked={s.apiServer} onCheckedChange={(v) => change({ apiServer: v })} />
+      </Field>
+      <Field label="Ollama port" description={<>Apps that look for Ollama use 11434. Set 0 to skip. {portNote(s.apiServerOllamaPort)}</>}>
+        <NumberInput value={s.apiServerOllamaPort} min={0} max={65535} onChange={(v) => change({ apiServerOllamaPort: v ?? 0 })} />
+      </Field>
+      <Field label="LM Studio port" description={<>Apps that look for LM Studio use 1234. Set 0 to skip. {portNote(s.apiServerLmStudioPort)}</>}>
+        <NumberInput value={s.apiServerLmStudioPort} min={0} max={65535} onChange={(v) => change({ apiServerLmStudioPort: v ?? 0 })} />
+      </Field>
+      <div className="py-3 text-[12.5px] text-muted-foreground">
+        For an app with an “OpenAI-compatible” setting, use <code className="font-mono">http://127.0.0.1:{s.apiServerOllamaPort || s.apiServerLmStudioPort || 11434}/v1</code> with any API key. If Ollama or LM Studio is running itself, it keeps its port and that port shows as busy here.
+      </div>
+    </Card>
+  );
+}
+
 function Connections() {
   const qc = useQueryClient();
   const { data: configs = [] } = useProviderConfigs();
@@ -1091,6 +1738,8 @@ function Connections() {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState({ name: '', baseUrl: 'http://127.0.0.1:8000', apiKey: '' });
   return (
+    <>
+    <ApiServerCard />
     <Card
       title="Connections"
       description="Cellar talks to these apps over their local APIs. Models from every running connection appear in the model picker."
@@ -1140,6 +1789,7 @@ function Connections() {
         )}
       </div>
     </Card>
+    </>
   );
 }
 
@@ -1326,10 +1976,107 @@ function About() {
   );
 }
 
+/** Searchable rows beyond the generated index: each section itself, and the shortcut list. */
+const SECTION_LABELS: Record<string, string> = Object.fromEntries(SECTIONS.map((s) => [s.id, s.label]));
+const PREPARED = prepare(
+  [
+    ...SECTIONS.map((s): SettingsIndexEntry => ({ section: s.id, kind: 'section', label: s.label })),
+    ...SETTINGS_INDEX,
+    ...SHORTCUTS.map(([label, keysText]): SettingsIndexEntry => ({ section: 'shortcuts', kind: 'setting', card: 'Keyboard shortcuts', label, description: keysText })),
+  ],
+  SECTION_LABELS,
+);
+
+function Highlighted({ text, ranges }: { text: string; ranges: Array<[number, number]> }) {
+  if (!ranges.length) return <>{text}</>;
+  const out: ReactNode[] = [];
+  let at = 0;
+  ranges.forEach(([a, b], i) => {
+    if (a > at) out.push(text.slice(at, a));
+    out.push(
+      <mark key={i} className="rounded-sm bg-transparent font-medium text-brand">
+        {text.slice(a, b)}
+      </mark>,
+    );
+    at = b;
+  });
+  if (at < text.length) out.push(text.slice(at));
+  return <>{out}</>;
+}
+
+/** Scroll the matching row (or its card) into view and pulse it. Retries briefly while the section mounts and its data loads. */
+function revealSetting(root: HTMLElement, hit: SettingsIndexEntry): () => void {
+  let tries = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cards = () => Array.from(root.querySelectorAll<HTMLElement>('[data-card]'));
+  const find = (): HTMLElement | null => {
+    if (root.dataset.section !== hit.section) return null;
+    if (hit.kind === 'section') return root;
+    if (hit.kind === 'card') return cards().find((c) => c.dataset.card === hit.label) ?? null;
+    const row = Array.from(root.querySelectorAll<HTMLElement>('[data-setting]')).find(
+      (el) => el.dataset.setting === hit.label && (!hit.card || el.closest<HTMLElement>('[data-card]')?.dataset.card === hit.card),
+    );
+    if (row) return row;
+    // A conditional row that is not on screen right now (only shown when a switch is on, say) falls back to its card.
+    return tries > 12 ? (cards().find((c) => c.dataset.card === hit.card) ?? null) : null;
+  };
+  const attempt = () => {
+    const el = find();
+    if (!el) {
+      if (++tries < 25) timer = setTimeout(attempt, 60);
+      return;
+    }
+    if (el === root) {
+      root.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.remove('settings-flash');
+    void el.offsetWidth; // restart the animation when the same row is picked twice
+    el.classList.add('settings-flash');
+    setTimeout(() => el.classList.remove('settings-flash'), 1900);
+  };
+  timer = setTimeout(attempt, 40);
+  return () => timer && clearTimeout(timer);
+}
+
 export function SettingsPage() {
   const { section } = useParams({ from: '/settings/$section' });
+  const navigate = useNavigate();
   const [query, setQuery] = useState('');
-  const filteredSections = SECTIONS.filter((s) => s.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const cancelReveal = useRef<(() => void) | undefined>(undefined);
+  const hits = useMemo(() => searchSettings(query, PREPARED), [query]);
+  useEffect(() => setActive(0), [query]);
+  useEffect(() => () => cancelReveal.current?.(), []);
+
+  // "/" or Ctrl+F anywhere on the page jumps to the search box.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+      if ((e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f')) {
+        e.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+        setOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const pick = (hit: SettingsHit) => {
+    setOpen(false);
+    void navigate({ to: '/settings/$section', params: { section: hit.entry.section } });
+    cancelReveal.current?.();
+    if (scrollRef.current) cancelReveal.current = revealSetting(scrollRef.current, hit.entry);
+  };
+
+  const showResults = open && query.trim().length > 0;
   const content: Record<string, ReactNode> = {
     general: <General />,
     usage: <Usage />,
@@ -1362,11 +2109,85 @@ export function SettingsPage() {
       <nav className="w-56 shrink-0 px-3 pt-6">
         <h1 className="mb-4 px-2 font-serif text-[26px]">Settings</h1>
         <div className="relative mb-3">
-          <Search className="absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search settings…" className="h-7 pl-8 text-[13px]" />
+          <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+          <Input
+            ref={inputRef}
+            value={query}
+            role="combobox"
+            aria-expanded={showResults}
+            aria-controls="settings-results"
+            aria-activedescendant={showResults && hits[active] ? `settings-hit-${active}` : undefined}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setOpen(true);
+            }}
+            onFocus={() => setOpen(true)}
+            onBlur={() => setOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                setOpen(true);
+                if (hits.length) setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length);
+              } else if (e.key === 'Enter' && showResults && hits[active]) {
+                e.preventDefault();
+                pick(hits[active]!);
+              } else if (e.key === 'Escape') {
+                if (query) setQuery('');
+                else e.currentTarget.blur();
+              }
+            }}
+            placeholder="Search settings…  ( / )"
+            className="h-7 pr-7 pl-8 text-[13px]"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          )}
+          {showResults && (
+            <div
+              id="settings-results"
+              role="listbox"
+              // Keep focus in the input while a result is clicked.
+              onMouseDown={(e) => e.preventDefault()}
+              className="absolute top-9 left-0 z-30 max-h-[min(70vh,520px)] w-[400px] overflow-y-auto rounded-xl border border-menu-border bg-menu p-1 text-foreground shadow-xl shadow-black/30 animate-fade-in"
+            >
+              {hits.length === 0 && <p className="px-3 py-4 text-[12.5px] text-muted-foreground">Nothing matches “{query.trim()}”. Try a shorter word, or something like “theme”, “gpu” or “shortcut”.</p>}
+              {hits.map((h, i) => {
+                const e = h.entry;
+                const where = e.kind === 'section' ? 'Section' : [SECTION_LABELS[e.section], e.kind === 'setting' && e.card !== SECTION_LABELS[e.section] ? e.card : undefined].filter(Boolean).join(' › ');
+                return (
+                  <button
+                    key={`${e.section}|${e.kind}|${e.card ?? ''}|${e.label}`}
+                    id={`settings-hit-${i}`}
+                    role="option"
+                    aria-selected={i === active}
+                    type="button"
+                    onMouseEnter={() => setActive(i)}
+                    onClick={() => pick(h)}
+                    className={cn('block w-full rounded-lg px-3 py-1.5 text-left', i === active && 'bg-hover')}
+                  >
+                    <div className="truncate text-[13.5px]">
+                      <Highlighted text={e.label} ranges={h.ranges} />
+                    </div>
+                    <div className="truncate text-[11.5px] text-muted-foreground">{where}</div>
+                    {h.snippet && <div className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-muted-foreground/80">{h.snippet}</div>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
-        {filteredSections.length === 0 && <p className="px-2.5 text-[12.5px] text-muted-foreground">No matches</p>}
-        {filteredSections.map((s) => (
+        {SECTIONS.map((s) => (
           <Link
             key={s.id}
             to="/settings/$section"
@@ -1377,7 +2198,7 @@ export function SettingsPage() {
           </Link>
         ))}
       </nav>
-      <div className="min-w-0 flex-1 overflow-y-auto">
+      <div ref={scrollRef} data-section={content[section] ? section : 'general'} className="min-w-0 flex-1 overflow-y-auto">
         <div className="max-w-[760px] px-8 pt-[70px] pb-16">{content[section] ?? content.general}</div>
       </div>
     </div>

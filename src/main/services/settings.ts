@@ -1,5 +1,6 @@
 import { userInfo } from 'node:os';
 import type { AppSettings, AppSettingsPatch } from '@shared/types/settings';
+import { DEFAULT_ASK_KEYS, DEFAULT_COMPUTER_KEYS, DEFAULT_DICTATE_KEYS, parseHoldKeys, sameHoldKeys } from '@shared/voice-anywhere';
 import { all, run, transaction } from '../db/client';
 import { bus } from '../lib/events';
 import { openSecret, sealSecret } from '../lib/secrets';
@@ -23,12 +24,13 @@ function defaults(): StoredSettings {
     sendWithEnter: true,
     showGenerationStats: true,
     smoothStreaming: true,
-    smoothFadeMs: 900,
-    smoothStaggerMs: 45,
-    smoothBlurPx: 10,
-    smoothRisePx: 6,
+    smoothFadeMs: 700,
+    smoothStaggerMs: 35,
+    smoothBlurPx: 6,
+    smoothRisePx: 4,
     smoothUnit: 'word',
-    smoothPace: 12,
+    smoothPace: 0,
+    smoothFadeStartColor: '#737373',
     autoTitle: true,
     followUps: false,
     artifacts: true,
@@ -76,6 +78,7 @@ function defaults(): StoredSettings {
     voiceLanguage: 'auto',
     embeddingModel: null,
     imageModel: '',
+    imageEncoder: '',
     imageFreeVram: true,
     autoUpdateCheck: true,
     voiceReplies: false,
@@ -83,6 +86,25 @@ function defaults(): StoredSettings {
     ttsEngine: 'system',
     piperVoice: 'en_US-amy-medium',
     voiceStreaming: true,
+    // Off by default: a keyboard hook and a microphone that answer from any app are something to opt into.
+    voiceAnywhere: false,
+    voiceDictateKeys: DEFAULT_DICTATE_KEYS,
+    voiceAskKeys: DEFAULT_ASK_KEYS,
+    voiceComputerKeys: DEFAULT_COMPUTER_KEYS,
+    voiceInstructions: '',
+    voiceConversationId: '',
+    voiceTapToLock: true,
+    voiceInsertMethod: 'paste',
+    voiceCleanup: 'ai',
+    voiceCleanupModel: null,
+    voiceCleanupOnCpu: true,
+    voiceAppTone: true,
+    voiceDictionary: [],
+    voiceMicDeviceId: '',
+    voiceSounds: true,
+    voiceSpeakAnswers: false,
+    voiceHistory: true,
+    voiceIgnoreFullscreen: true,
     // Off by default: ten more tool schemas are a real slice of a 16K context window, and browsing
     // on the user's own logged-in session is something to opt into rather than inherit.
     browserEnabled: false,
@@ -92,10 +114,22 @@ function defaults(): StoredSettings {
     moduleCalls: true,
     moduleCallsPerMinute: 5,
     selfScheduling: true,
+    // Off by default: it sends code to another company's server.
+    // Off until it has been proven on the user's own models; the files hold conversation content in a derived form.
+    kvCacheSave: false,
+    kvCacheDays: 7,
+    kvCacheMaxGB: 5,
+    expertEnabled: false,
+    expertModel: null,
+    expertAskEachTime: true,
+    expertMaxCalls: 5,
     pauseOnRepeatedCalls: true,
+    autoCompact: true,
+    autoCompactThreshold: 80,
     // Off by default: the model driving the real mouse and keyboard is something to opt into.
     computerUse: false,
     computerMaxSteps: 60,
+    computerScreenMode: 'controls',
     computerMarks: true,
     computerCoordinates: 'auto',
     computerScreenshotWidth: 1280,
@@ -103,6 +137,14 @@ function defaults(): StoredSettings {
     computerPauseOnMouse: true,
     computerBlockedApps: ['KeePass', 'KeePassXC', '1Password', 'Bitwarden', 'LastPass', 'Dashlane', 'Keeper', 'Proton Pass', 'Enpass'],
     computerDisplay: 0,
+    computerDecisionMode: 'llm',
+    computerDecisionModel: null,
+    computerDecisionConfidence: 40,
+    computerDecisionGpu: true,
+    // Off by default: it opens ports other programs on this computer can reach.
+    apiServer: false,
+    apiServerOllamaPort: 11434,
+    apiServerLmStudioPort: 1234,
   };
 }
 
@@ -164,6 +206,7 @@ class SettingsService {
     if (patch.smoothBlurPx !== undefined) set('smoothBlurPx', clamp(patch.smoothBlurPx, 0, 24));
     if (patch.smoothRisePx !== undefined) set('smoothRisePx', clamp(patch.smoothRisePx, 0, 20));
     if (patch.smoothPace !== undefined) set('smoothPace', clamp(patch.smoothPace, 0, 60));
+    if (patch.smoothFadeStartColor !== undefined && /^#[0-9a-fA-F]{6}$/.test(patch.smoothFadeStartColor)) set('smoothFadeStartColor', patch.smoothFadeStartColor);
     if (patch.smoothUnit !== undefined && ['word', 'char'].includes(patch.smoothUnit)) set('smoothUnit', patch.smoothUnit);
     if (patch.autoTitle !== undefined) set('autoTitle', !!patch.autoTitle);
     if (patch.followUps !== undefined) set('followUps', !!patch.followUps);
@@ -212,6 +255,7 @@ class SettingsService {
     if (patch.voiceLanguage !== undefined && /^(auto|[a-z]{2,3})$/.test(patch.voiceLanguage)) set('voiceLanguage', patch.voiceLanguage);
     if (patch.embeddingModel !== undefined) set('embeddingModel', patch.embeddingModel && patch.embeddingModel.providerId && patch.embeddingModel.modelId ? { providerId: patch.embeddingModel.providerId, modelId: patch.embeddingModel.modelId } : null);
     if (patch.imageModel !== undefined) set('imageModel', patch.imageModel.slice(0, 4096));
+    if (patch.imageEncoder !== undefined) set('imageEncoder', patch.imageEncoder.slice(0, 4096));
     if (patch.imageFreeVram !== undefined) set('imageFreeVram', !!patch.imageFreeVram);
     if (patch.autoUpdateCheck !== undefined) set('autoUpdateCheck', !!patch.autoUpdateCheck);
     if (patch.voiceReplies !== undefined) set('voiceReplies', !!patch.voiceReplies);
@@ -219,6 +263,33 @@ class SettingsService {
     if (patch.ttsEngine !== undefined && ['system', 'piper'].includes(patch.ttsEngine)) set('ttsEngine', patch.ttsEngine);
     if (patch.piperVoice !== undefined && /^[\w-]{1,60}$/.test(patch.piperVoice)) set('piperVoice', patch.piperVoice);
     if (patch.voiceStreaming !== undefined) set('voiceStreaming', !!patch.voiceStreaming);
+    if (patch.voiceAnywhere !== undefined) {
+      set('voiceAnywhere', !!patch.voiceAnywhere);
+      // It answers from any app, so it has to keep running when the window is closed.
+      if (patch.voiceAnywhere && !next.runInBackground) set('runInBackground', true);
+    }
+    // Throws a sentence the Settings page shows when the keys cannot be used.
+    if (patch.voiceDictateKeys !== undefined) set('voiceDictateKeys', parseHoldKeys(patch.voiceDictateKeys).label);
+    if (patch.voiceAskKeys !== undefined) set('voiceAskKeys', parseHoldKeys(patch.voiceAskKeys).label);
+    if (patch.voiceComputerKeys !== undefined) set('voiceComputerKeys', parseHoldKeys(patch.voiceComputerKeys).label);
+    if (patch.voiceDictateKeys !== undefined || patch.voiceAskKeys !== undefined || patch.voiceComputerKeys !== undefined) {
+      const [dictate, ask, computer] = [next.voiceDictateKeys, next.voiceAskKeys, next.voiceComputerKeys].map(parseHoldKeys);
+      if (sameHoldKeys(dictate, ask) || sameHoldKeys(dictate, computer) || sameHoldKeys(ask, computer)) throw new Error('Dictate, Ask and Computer use need three different key combinations.');
+    }
+    if (patch.voiceInstructions !== undefined) set('voiceInstructions', String(patch.voiceInstructions).slice(0, 4000));
+    if (patch.voiceConversationId !== undefined) set('voiceConversationId', String(patch.voiceConversationId).slice(0, 100));
+    if (patch.voiceTapToLock !== undefined) set('voiceTapToLock', !!patch.voiceTapToLock);
+    if (patch.voiceInsertMethod !== undefined && ['paste', 'type'].includes(patch.voiceInsertMethod)) set('voiceInsertMethod', patch.voiceInsertMethod);
+    if (patch.voiceCleanup !== undefined && ['off', 'rules', 'ai'].includes(patch.voiceCleanup)) set('voiceCleanup', patch.voiceCleanup);
+    if (patch.voiceCleanupModel !== undefined) set('voiceCleanupModel', patch.voiceCleanupModel && patch.voiceCleanupModel.providerId && patch.voiceCleanupModel.modelId ? { providerId: patch.voiceCleanupModel.providerId, modelId: patch.voiceCleanupModel.modelId } : null);
+    if (patch.voiceCleanupOnCpu !== undefined) set('voiceCleanupOnCpu', !!patch.voiceCleanupOnCpu);
+    if (patch.voiceAppTone !== undefined) set('voiceAppTone', !!patch.voiceAppTone);
+    if (patch.voiceDictionary !== undefined) set('voiceDictionary', uniqueStrings(patch.voiceDictionary, 200).map((w) => w.slice(0, 60)));
+    if (patch.voiceMicDeviceId !== undefined) set('voiceMicDeviceId', String(patch.voiceMicDeviceId).slice(0, 300));
+    if (patch.voiceSounds !== undefined) set('voiceSounds', !!patch.voiceSounds);
+    if (patch.voiceSpeakAnswers !== undefined) set('voiceSpeakAnswers', !!patch.voiceSpeakAnswers);
+    if (patch.voiceHistory !== undefined) set('voiceHistory', !!patch.voiceHistory);
+    if (patch.voiceIgnoreFullscreen !== undefined) set('voiceIgnoreFullscreen', !!patch.voiceIgnoreFullscreen);
     if (patch.browserEnabled !== undefined) set('browserEnabled', !!patch.browserEnabled);
     if (patch.approvalMode !== undefined && ['manual', 'auto', 'bypass'].includes(patch.approvalMode)) set('approvalMode', patch.approvalMode);
     if (patch.browserMaxSteps !== undefined) set('browserMaxSteps', clamp(patch.browserMaxSteps, 5, 200));
@@ -226,9 +297,19 @@ class SettingsService {
     if (patch.moduleCalls !== undefined) set('moduleCalls', !!patch.moduleCalls);
     if (patch.moduleCallsPerMinute !== undefined) set('moduleCallsPerMinute', clamp(patch.moduleCallsPerMinute, 1, 60));
     if (patch.selfScheduling !== undefined) set('selfScheduling', !!patch.selfScheduling);
+    if (patch.kvCacheSave !== undefined) set('kvCacheSave', !!patch.kvCacheSave);
+    if (patch.kvCacheDays !== undefined) set('kvCacheDays', clamp(Math.round(patch.kvCacheDays), 0, 365));
+    if (patch.kvCacheMaxGB !== undefined) set('kvCacheMaxGB', clamp(patch.kvCacheMaxGB, 0, 500));
+    if (patch.expertEnabled !== undefined) set('expertEnabled', !!patch.expertEnabled);
+    if (patch.expertModel !== undefined) set('expertModel', patch.expertModel && patch.expertModel.providerId && patch.expertModel.modelId ? { providerId: patch.expertModel.providerId, modelId: patch.expertModel.modelId } : null);
+    if (patch.expertAskEachTime !== undefined) set('expertAskEachTime', !!patch.expertAskEachTime);
+    if (patch.expertMaxCalls !== undefined) set('expertMaxCalls', clamp(Math.round(patch.expertMaxCalls), 1, 20));
     if (patch.pauseOnRepeatedCalls !== undefined) set('pauseOnRepeatedCalls', !!patch.pauseOnRepeatedCalls);
+    if (patch.autoCompact !== undefined) set('autoCompact', !!patch.autoCompact);
+    if (patch.autoCompactThreshold !== undefined) set('autoCompactThreshold', clamp(Math.round(patch.autoCompactThreshold), 40, 95));
     if (patch.computerUse !== undefined) set('computerUse', !!patch.computerUse);
     if (patch.computerMaxSteps !== undefined) set('computerMaxSteps', clamp(patch.computerMaxSteps, 5, 300));
+    if (patch.computerScreenMode !== undefined && ['controls', 'image'].includes(patch.computerScreenMode)) set('computerScreenMode', patch.computerScreenMode);
     if (patch.computerMarks !== undefined) set('computerMarks', !!patch.computerMarks);
     if (patch.computerCoordinates !== undefined && ['auto', 'pixels', 'normalized'].includes(patch.computerCoordinates)) set('computerCoordinates', patch.computerCoordinates);
     if (patch.computerScreenshotWidth !== undefined) set('computerScreenshotWidth', clamp(patch.computerScreenshotWidth, 640, 1920));
@@ -236,6 +317,13 @@ class SettingsService {
     if (patch.computerPauseOnMouse !== undefined) set('computerPauseOnMouse', !!patch.computerPauseOnMouse);
     if (patch.computerBlockedApps !== undefined) set('computerBlockedApps', uniqueStrings(patch.computerBlockedApps, 100).map((a) => a.slice(0, 80)));
     if (patch.computerDisplay !== undefined) set('computerDisplay', clamp(patch.computerDisplay, 0, 15));
+    if (patch.computerDecisionMode !== undefined && ['llm', 'hybrid', 'decision'].includes(patch.computerDecisionMode)) set('computerDecisionMode', patch.computerDecisionMode);
+    if (patch.computerDecisionModel !== undefined) set('computerDecisionModel', typeof patch.computerDecisionModel === 'string' && patch.computerDecisionModel ? patch.computerDecisionModel : null);
+    if (patch.computerDecisionConfidence !== undefined) set('computerDecisionConfidence', clamp(Math.round(patch.computerDecisionConfidence), 0, 90));
+    if (patch.computerDecisionGpu !== undefined) set('computerDecisionGpu', !!patch.computerDecisionGpu);
+    if (patch.apiServer !== undefined) set('apiServer', !!patch.apiServer);
+    if (patch.apiServerOllamaPort !== undefined) set('apiServerOllamaPort', patch.apiServerOllamaPort === 0 ? 0 : clamp(patch.apiServerOllamaPort, 1024, 65535));
+    if (patch.apiServerLmStudioPort !== undefined) set('apiServerLmStudioPort', patch.apiServerLmStudioPort === 0 ? 0 : clamp(patch.apiServerLmStudioPort, 1024, 65535));
 
     if (changes.length) {
       transaction(() => {

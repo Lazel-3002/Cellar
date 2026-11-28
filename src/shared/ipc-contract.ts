@@ -1,4 +1,5 @@
-import type { ApprovalDecision, ConversationKind, PermissionMode, TaskNotice } from './types/agent';
+import type { ApprovalAction, ApprovalDecision, ConversationKind, PermissionMode, TaskNotice } from './types/agent';
+import type { KvCacheSummary } from './types/kvcache';
 import type {
   ChangeSet,
   CodeMode,
@@ -24,6 +25,7 @@ import type {
   Artifact,
   ArtifactSummary,
   AttachmentRef,
+  ChatExportFormat,
   ChatStreamEvent,
   ConversationFilter,
   ConversationSettings,
@@ -41,8 +43,9 @@ import type {
   ThinkingLevel,
 } from './types/chat';
 import type { BenchLeaderboardRow, BenchMode, BenchResult, BenchRun, BenchRunRequest, BenchSuiteInfo } from './types/bench';
+import type { TrainDatasetCheck, TrainRun, TrainRunRequest, TrainStatus } from './types/train';
 import type { BrowserBounds, BrowserLoginStatus, BrowserState, BrowserTab } from './types/browser';
-import type { ComputerState, ComputerTestResult, ScreenDisplay } from './types/computer';
+import type { ComputerState, ComputerTestResult, DecisionModelInfo, ScreenDisplay } from './types/computer';
 import type { Design, DesignChangedEvent, DesignExportRequest, DesignStartOptions, DesignSummary, DesignVersionSummary, FontSummary } from './types/design';
 import type { MathBoard, MathBoardSummary, MathChangedEvent, MathExportRequest, MathStartOptions } from './types/math';
 import type {
@@ -95,6 +98,7 @@ import type {
   MemoryUpdateResult,
   PluginInfo,
   PluginMarketplaceEntry,
+  PluginMarketplaceSearch,
   SkillDetail,
   SkillInfo,
   SkillInput,
@@ -104,9 +108,9 @@ import type {
 } from './types/customize';
 import type { ProviderConfig, ProviderConfigInput, ProviderStatus } from './types/providers';
 import type { CronPreview, ScheduledRun, ScheduledTask, ScheduledTaskInput } from './types/scheduled';
-import type { AppSettings, AppSettingsPatch } from './types/settings';
+import type { ApiServerStatus, AppSettings, AppSettingsPatch } from './types/settings';
 import type { HardwareInfo, RuntimeInfo, RuntimeInstallProgress, RuntimeRelease, RuntimeVariant } from './types/system';
-import type { TranscriptionResult, TtsStatus, VoiceProgress, VoiceStatus, WhisperVariant } from './types/voice';
+import type { TranscriptionResult, TtsStatus, VoiceAnywhereAction, VoiceAnywhereState, VoiceAnywhereStatus, VoiceHistoryItem, VoiceProgress, VoiceStatus, WhisperVariant } from './types/voice';
 import type { AppUpdateState } from './types/update';
 import type { LspCompletionItem, LspDiagnosticsEvent, LspLanguage, LspLocation, LspPosition } from './types/lsp';
 import type { UsageRange, UsageStats } from './types/stats';
@@ -122,7 +126,7 @@ export interface AppInfo {
   logsDir: string;
 }
 
-export type AppCommand = 'new-chat' | 'new-incognito' | 'search' | 'settings' | 'toggle-sidebar' | 'models' | 'discover' | 'scheduled';
+export type AppCommand = 'new-chat' | 'new-incognito' | 'search' | 'settings' | 'voice-settings' | 'toggle-sidebar' | 'models' | 'discover' | 'scheduled';
 
 export interface BackgroundStatus {
   /** The quick entry shortcut is registered (another app may hold it). */
@@ -163,6 +167,7 @@ export interface IpcInvokeMap {
   'providers:save': Handler<[input: ProviderConfigInput], ProviderConfig>;
   'providers:delete': Handler<[id: string], void>;
   'providers:startUnsloth': Handler<[], void>;
+  'apiServer:status': Handler<[], ApiServerStatus>;
 
   'models:list': Handler<[refresh?: boolean], ModelEntry[]>;
   'models:rescan': Handler<[], ModelEntry[]>;
@@ -171,6 +176,15 @@ export interface IpcInvokeMap {
   'models:load': Handler<[ref: ModelRef, config?: LoadConfig], LoadedModelInfo>;
   'models:unload': Handler<[ref: ModelRef], void>;
   'models:loaded': Handler<[], LoadedModelInfo[]>;
+  /** Saved conversation contexts (llama.cpp KV cache files): what is on disk, and ways to delete it. */
+  'kv:list': Handler<[], KvCacheSummary>;
+  'kv:remove': Handler<[conversationId: string], KvCacheSummary>;
+  'kv:removeAll': Handler<[], KvCacheSummary>;
+  'kv:pin': Handler<[conversationId: string, pinned: boolean], KvCacheSummary>;
+  /** `/kv save`: saves the conversation's context now (when a model holds it) and pins it, so the limits never delete it. */
+  'kv:save': Handler<[conversationId: string], KvCacheSummary>;
+  /** Applies the days and size limits now. */
+  'kv:cleanup': Handler<[], KvCacheSummary>;
   'models:savePreset': Handler<[ref: ModelRef, preset: ModelPreset], ModelPreset>;
   'models:resetPreset': Handler<[ref: ModelRef], ModelPreset>;
   'models:delete': Handler<[ref: ModelRef], void>;
@@ -194,6 +208,7 @@ export interface IpcInvokeMap {
   'chat:regenerate': Handler<[conversationId: string, assistantMessageId: string, model?: ModelRef, thinking?: ThinkingLevel], SendMessageResult>;
   'chat:edit': Handler<[conversationId: string, userMessageId: string, content: string, model: ModelRef, thinking: ThinkingLevel], SendMessageResult>;
   'chat:stop': Handler<[messageId: string], void>;
+  'chat:compact': Handler<[conversationId: string, focus: string], { tokensBefore: number; tokensAfter: number }>;
   'chat:switchBranch': Handler<[conversationId: string, messageId: string], ConversationWithMessages>;
   'chat:rename': Handler<[id: string, title: string], void>;
   'chat:star': Handler<[id: string, starred: boolean], void>;
@@ -202,6 +217,10 @@ export interface IpcInvokeMap {
   'chat:updateSettings': Handler<[id: string, settings: ConversationSettings], void>;
   'chat:search': Handler<[query: string, limit?: number], SearchHit[]>;
   'chat:discardIncognito': Handler<[id: string], void>;
+  /** Saves an incognito chat as a normal chat; resolves to the saved chat's id. */
+  'chat:saveIncognito': Handler<[id: string], string>;
+  /** Saves the visible branch of a conversation as Markdown or JSON wherever the user picks; resolves to the file's path, or null if cancelled. */
+  'chat:export': Handler<[id: string, format: ChatExportFormat], string | null>;
   'chat:activeStreams': Handler<[], ChatStreamEvent[]>;
   /** /context command: returns the context window breakdown for a conversation. */
   'chat:contextInfo': Handler<[conversationId?: string], ContextInfo | null>;
@@ -322,9 +341,9 @@ export interface IpcInvokeMap {
   'plugins:remove': Handler<[id: string], void>;
   'plugins:reveal': Handler<[id: string], void>;
   /** Search plugins in the Hugging Face marketplace. */
-  'plugins:marketplace:search': Handler<[query: { search?: string; sort?: string; limit?: number }], PluginMarketplaceEntry[]>;
+  'plugins:marketplace:search': Handler<[query: PluginMarketplaceSearch], PluginMarketplaceEntry[]>;
   /** Install a plugin from Hugging Face by repo ID. */
-  'plugins:marketplace:install': Handler<[repoId: string], PluginInfo>;
+  'plugins:marketplace:install': Handler<[repoId: string], PluginInfo[]>;
 
   'commands:list': Handler<[scope: ToolScope], CommandInfo[]>;
   'commands:get': Handler<[name: string], CommandDetail>;
@@ -396,6 +415,22 @@ export interface IpcInvokeMap {
   /** A WAV rendered by piper, or null when the system engine is selected (the renderer speaks it itself). */
   'tts:synthesize': Handler<[text: string], Uint8Array | null>;
 
+  /** Voice anywhere (`main/voice/anywhere/`): the bar at the bottom of the screen and Settings → Voice. */
+  'voiceAnywhere:state': Handler<[], VoiceAnywhereState>;
+  'voiceAnywhere:status': Handler<[], VoiceAnywhereStatus>;
+  /** The bar's recorder finished: the whole session's transcript at full quality. */
+  'voiceAnywhere:transcript': Handler<[session: number, text: string], void>;
+  'voiceAnywhere:recorderError': Handler<[session: number, message: string], void>;
+  /** The bar window fits its content. */
+  'voiceAnywhere:pillSize': Handler<[width: number, height: number], void>;
+  'voiceAnywhere:action': Handler<[action: VoiceAnywhereAction], void>;
+  'voiceAnywhere:approve': Handler<[action: ApprovalAction], void>;
+  'voiceAnywhere:history': Handler<[limit?: number], VoiceHistoryItem[]>;
+  'voiceAnywhere:deleteHistory': Handler<[id: string], void>;
+  'voiceAnywhere:clearHistory': Handler<[], void>;
+  /** Settings → Voice → Try it: what dictation would insert for this text, without inserting it. */
+  'voiceAnywhere:cleanup': Handler<[text: string], { text: string; model?: string; ms: number }>;
+
   /** The built-in Chromium browser (`main/browser/browser.ts`); the view is painted over `browser:setBounds`. */
   'browser:state': Handler<[], BrowserState>;
   'browser:open': Handler<[url: string, newTab?: boolean], BrowserTab>;
@@ -422,6 +457,8 @@ export interface IpcInvokeMap {
   'computer:displays': Handler<[], ScreenDisplay[]>;
   /** Settings → Computer use → Try it: one look at the screen, as the model would get it. */
   'computer:test': Handler<[], ComputerTestResult>;
+  /** The decision models in the library. */
+  'computer:decisionModels': Handler<[], DecisionModelInfo[]>;
 
   'projects:indexStatus': Handler<[projectId: string], ProjectIndexStatus>;
   'projects:reindex': Handler<[projectId: string], void>;
@@ -476,6 +513,7 @@ export interface IpcInvokeMap {
   'image:checkUpdate': Handler<[], string | null>;
   'image:download': Handler<[role: ImageFileRole], void>;
   'image:setModel': Handler<[path: string], void>;
+  'image:setEncoder': Handler<[path: string], void>;
   /** A picture's bytes (the attachment scheme is another origin, and a canvas needs same-origin pixels). */
   'image:bytes': Handler<[attachmentId: string], Uint8Array>;
   /** Asks where to save a picture; null when cancelled. */
@@ -511,6 +549,19 @@ export interface IpcInvokeMap {
   'bench:run': Handler<[runId: string], { run: BenchRun; results: BenchResult[] }>;
   'bench:leaderboard': Handler<[mode?: BenchMode], BenchLeaderboardRow[]>;
   'bench:delete': Handler<[runId: string], void>;
+
+  /** Train: the optional training runtime, and LoRA runs. */
+  'train:status': Handler<[], TrainStatus>;
+  /** Starts setting up; progress arrives as train:status events. */
+  'train:install': Handler<[], void>;
+  'train:remove': Handler<[], void>;
+  'train:pickDataset': Handler<[], string | null>;
+  'train:checkDataset': Handler<[path: string], TrainDatasetCheck>;
+  'train:start': Handler<[request: TrainRunRequest], TrainRun>;
+  'train:cancel': Handler<[runId: string], void>;
+  'train:runs': Handler<[], TrainRun[]>;
+  'train:run': Handler<[runId: string], { run: TrainRun; log: string[] }>;
+  'train:delete': Handler<[runId: string], void>;
 
   /** Study: the shelf of books. */
   'study:list': Handler<[], BookSummary[]>;
@@ -566,6 +617,10 @@ export interface IpcEventMap {
   'voice:progress': VoiceProgress;
   /** Main asks the renderer to read something aloud (it owns speech synthesis and audio output). */
   'voice:speak': { text: string };
+  /** What Voice anywhere's bar shows, and what its recorder should be doing. */
+  'voiceAnywhere:state': VoiceAnywhereState;
+  /** Its status or history changed (Settings refreshes). */
+  'voiceAnywhere:changed': Record<string, never>;
   'browser:changed': BrowserState;
   /** A browser tool ran: open the panel so the user sees what the model is doing. */
   'browser:reveal': Record<string, never>;
@@ -586,6 +641,8 @@ export interface IpcEventMap {
   'image:job': ImageJob;
   'image:progress': ImageDownloadProgress;
   'bench:changed': { runId: string };
+  'train:status': TrainStatus;
+  'train:run': TrainRun;
   'update:changed': AppUpdateState;
 }
 
@@ -615,6 +672,7 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'providers:save': true,
   'providers:delete': true,
   'providers:startUnsloth': true,
+  'apiServer:status': true,
   'models:list': true,
   'models:rescan': true,
   'models:detail': true,
@@ -622,6 +680,12 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'models:load': true,
   'models:unload': true,
   'models:loaded': true,
+  'kv:list': true,
+  'kv:remove': true,
+  'kv:removeAll': true,
+  'kv:pin': true,
+  'kv:save': true,
+  'kv:cleanup': true,
   'models:savePreset': true,
   'models:resetPreset': true,
   'models:delete': true,
@@ -642,6 +706,7 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'chat:regenerate': true,
   'chat:edit': true,
   'chat:stop': true,
+  'chat:compact': true,
   'chat:switchBranch': true,
   'chat:rename': true,
   'chat:star': true,
@@ -650,6 +715,8 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'chat:updateSettings': true,
   'chat:search': true,
   'chat:discardIncognito': true,
+  'chat:saveIncognito': true,
+  'chat:export': true,
   'chat:activeStreams': true,
   /** /context command */
   'chat:contextInfo': true,
@@ -784,6 +851,17 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'tts:downloadVoice': true,
   'tts:deleteVoice': true,
   'tts:synthesize': true,
+  'voiceAnywhere:state': true,
+  'voiceAnywhere:status': true,
+  'voiceAnywhere:transcript': true,
+  'voiceAnywhere:recorderError': true,
+  'voiceAnywhere:pillSize': true,
+  'voiceAnywhere:action': true,
+  'voiceAnywhere:approve': true,
+  'voiceAnywhere:history': true,
+  'voiceAnywhere:deleteHistory': true,
+  'voiceAnywhere:clearHistory': true,
+  'voiceAnywhere:cleanup': true,
   'browser:state': true,
   'browser:open': true,
   'browser:navigate': true,
@@ -802,6 +880,7 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'computer:pillSize': true,
   'computer:displays': true,
   'computer:test': true,
+  'computer:decisionModels': true,
   'projects:indexStatus': true,
   'projects:reindex': true,
   'design:list': true,
@@ -833,6 +912,7 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'image:checkUpdate': true,
   'image:download': true,
   'image:setModel': true,
+  'image:setEncoder': true,
   'image:bytes': true,
   'image:save': true,
   'image:openFor': true,
@@ -858,6 +938,16 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'bench:run': true,
   'bench:leaderboard': true,
   'bench:delete': true,
+  'train:status': true,
+  'train:install': true,
+  'train:remove': true,
+  'train:pickDataset': true,
+  'train:checkDataset': true,
+  'train:start': true,
+  'train:cancel': true,
+  'train:runs': true,
+  'train:run': true,
+  'train:delete': true,
   'study:list': true,
   'study:import': true,
   'study:open': true,
@@ -900,6 +990,8 @@ const eventChannelFlags: Record<EventChannel, true> = {
   'scheduled:changed': true,
   'voice:progress': true,
   'voice:speak': true,
+  'voiceAnywhere:state': true,
+  'voiceAnywhere:changed': true,
   'browser:changed': true,
   'browser:reveal': true,
   'computer:state': true,
@@ -915,6 +1007,8 @@ const eventChannelFlags: Record<EventChannel, true> = {
   'image:job': true,
   'image:progress': true,
   'bench:changed': true,
+  'train:status': true,
+  'train:run': true,
   'update:changed': true,
 };
 

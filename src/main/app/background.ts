@@ -75,6 +75,23 @@ function updateTray(): void {
         },
       },
       { label: 'Quick entry', accelerator: registered ? shortcut : undefined, click: () => toggleQuickEntry() },
+      ...(process.platform === 'win32'
+        ? [
+            {
+              label: `Voice anywhere (${settings.get().voiceDictateKeys})`,
+              type: 'checkbox' as const,
+              checked: settings.get().voiceAnywhere,
+              click: () => settings.update({ voiceAnywhere: !settings.get().voiceAnywhere }),
+            },
+            {
+              label: 'Voice history…',
+              click: () => {
+                showMainWindow();
+                bus.emit('app:command', { command: 'voice-settings' });
+              },
+            },
+          ]
+        : []),
       {
         label: 'Scheduled tasks',
         click: () => {

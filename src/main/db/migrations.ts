@@ -421,4 +421,21 @@ export const migrations: string[] = [
   );
   CREATE INDEX bench_results_run ON bench_results(run_id);
   `,
+  /* 15: A model's separate multi-token prediction drafter (mtp-*.gguf next to it) */ `
+  ALTER TABLE local_models ADD COLUMN mtp_path TEXT;
+  `,
+  /* 16: Voice anywhere — what was dictated, rewritten and asked (kept on this computer only) */ `
+  CREATE TABLE voice_history (
+    id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    app TEXT NOT NULL,
+    title TEXT NOT NULL,
+    raw TEXT NOT NULL,
+    text TEXT NOT NULL,
+    conversation_id TEXT,
+    duration_ms INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX voice_history_created ON voice_history(created_at DESC);
+  `,
 ];

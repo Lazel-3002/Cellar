@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { toast } from 'sonner';
-import type { ThinkingLevel } from '@shared/types/chat';
-import type { ModelEntry, ReasoningStyle } from '@shared/types/models';
+import type { ModelEntry } from '@shared/types/models';
 import type { AppSettings } from '@shared/types/settings';
 import { useUi } from '../stores/ui';
 import { invoke, onEvent } from './ipc';
@@ -76,6 +75,9 @@ export function useAppCommands(): void {
           case 'settings':
             void navigate({ to: '/settings/$section', params: { section: 'general' } });
             break;
+          case 'voice-settings':
+            void navigate({ to: '/settings/$section', params: { section: 'voice' } });
+            break;
           case 'toggle-sidebar':
             toggleSidebar();
             break;
@@ -148,26 +150,5 @@ export function useSelectedModel(): { model: ModelEntry | null; models: ModelEnt
   return { model, models, isLoading };
 }
 
-export function thinkingOptions(style: ReasoningStyle): Array<{ value: ThinkingLevel; label: string }> {
-  if (style === 'toggle') return [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }];
-  if (style === 'effort-off') return [{ value: 'off', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }];
-  if (style === 'effort') return [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }];
-  return [];
-}
-
-/** Clamp the stored thinking level to what the model supports. */
-export function effectiveThinking(style: ReasoningStyle, level: ThinkingLevel): ThinkingLevel {
-  const options = thinkingOptions(style);
-  if (options.length === 0) return style === 'always' ? 'on' : 'off';
-  if (options.some((o) => o.value === level)) return level;
-  if (style === 'toggle') return level === 'off' ? 'off' : 'on';
-  return level === 'off' ? 'low' : 'medium';
-}
-
-export function thinkingLabel(style: ReasoningStyle, level: ThinkingLevel): string {
-  if (style === 'none') return '';
-  if (style === 'always') return 'Thinking';
-  const value = effectiveThinking(style, level);
-  if (style === 'toggle') return value === 'off' ? '' : 'Thinking';
-  return value.charAt(0).toUpperCase() + value.slice(1);
-}
+/** The composer's thinking levels; shared so they can be tested without the renderer. */
+export { effectiveThinking, thinkingLabel, thinkingOptions } from '@shared/reasoning';

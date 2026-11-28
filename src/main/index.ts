@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { app, BrowserWindow, safeStorage } from 'electron';
 import { installPdfRenderer, installTaskNotifications } from './agent/desktop';
+import { apiServer } from './api/local-server';
 import { attachCloseToTray, backgroundActive, installBackground, isQuitting, markQuitting, showMainWindow } from './app/background';
 import { browser, installBrowser } from './browser/browser';
 import { loadAllSessions } from './browser/sessions';
@@ -10,6 +11,7 @@ import { configure as configureLsp, lsp } from './code/lsp';
 import { computer } from './computer/controller';
 import { installPreview, registerPreviewScheme } from './code/preview';
 import { stopAllSideChats } from './code/side-chat';
+import { disposeBackgroundCommands } from './agent/tools/background';
 import { terminals } from './code/terminal';
 import { connectors } from './connectors/manager';
 import { initAutoMemory } from './customize/memory-auto';
@@ -31,6 +33,8 @@ import { settings } from './services/settings';
 import { updater } from './services/updater';
 import { initPaths, paths } from './system/paths';
 import { detectHardware } from './system/hardware';
+import { installPermissionPolicy } from './system/permissions';
+import { installVoiceAnywhere, voiceAnywhere } from './voice/anywhere/service';
 import { createMainWindow, isAppUrl } from './window';
 
 const log = logger('main');
@@ -86,6 +90,7 @@ if (!app.requestSingleInstanceLock()) {
     initAutoMemory();
     downloads.init();
     setTrustedOrigin(isAppUrl);
+    installPermissionPolicy(isAppUrl);
     handlers.register();
     forwardBusToWindows();
     handleArtifactProtocol();
@@ -102,6 +107,7 @@ if (!app.requestSingleInstanceLock()) {
     installBackground({ getMainWindow: () => mainWindow, createMainWindow: openMainWindow });
     installBrowser(() => mainWindow);
     computer.install(() => mainWindow);
+    installVoiceAnywhere();
 
     // Warm caches in the background so the first screens render instantly.
     void detectHardware();
@@ -109,6 +115,7 @@ if (!app.requestSingleInstanceLock()) {
     void localModels.scan().catch((err) => log.error('model scan failed', err));
     void cleanupOrphanAttachments().catch(() => undefined);
     connectors.init(app.getVersion());
+    apiServer.init();
     scheduler.init();
     updater.init();
   });
@@ -127,8 +134,11 @@ if (!app.requestSingleInstanceLock()) {
     chat.stopAll();
     stopAllSideChats();
     terminals.disposeAll();
+    disposeBackgroundCommands();
     browser.dispose();
     computer.dispose();
+    voiceAnywhere.dispose();
+    apiServer.dispose();
     scheduler.dispose();
     updater.dispose();
     void Promise.all([providers.dispose(), connectors.dispose(), lsp.disposeAll()])

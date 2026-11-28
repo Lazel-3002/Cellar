@@ -9,6 +9,7 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import extractZip from 'extract-zip';
 import type { TranscriptionResult, VoiceStatus, WhisperModelInfo, WhisperRuntime, WhisperVariant } from '@shared/types/voice';
+import { dictionaryPrompt } from '@shared/voice-anywhere';
 import { downloadFile } from '../lib/download';
 import { bus } from '../lib/events';
 import { logger } from '../lib/log';
@@ -16,6 +17,7 @@ import { errorMessage, fetchWithTimeout, newId, safeJsonParse, throttle } from '
 import { settings } from '../services/settings';
 import { detectHardware, recommendedWhisperVariant } from '../system/hardware';
 import { paths } from '../system/paths';
+import { whisperServer } from './whisper-server';
 
 const log = logger('voice');
 const CLI_NAMES = ['whisper-cli.exe', 'whisper-cli', 'main.exe'];
@@ -233,13 +235,23 @@ class VoiceService {
     const modelPath = join(modelsDir(), status.model);
     if (!existsSync(modelPath)) throw new Error('Download a voice model in Settings → Voice first.');
     if (wav.byteLength < 44 + 16000 * 2 * 0.2) return { text: '', durationMs: 0 };
-    const file = join(paths().tmp, `dictation-${newId()}.wav`);
-    await writeFile(file, wav);
     const lang = language ?? status.language;
     const multilingual = WHISPER_MODELS.find((m) => m.id === status.model)?.multilingual ?? true;
-    const args = ['-m', modelPath, '-f', file, '-nt', '-np', '-l', multilingual ? lang || 'auto' : 'en', '-t', String(Math.max(2, Math.min(8, availableParallelism() - 1)))];
-    if (partial) args.push('-bs', '1', '-bo', '1');
+    const threads = Math.max(2, Math.min(8, availableParallelism() - 1));
+    const app = settings.get();
+    // The dictionary as whisper's initial prompt nudges it towards those spellings.
+    const prompt = dictionaryPrompt(app.voiceDictionary);
     const started = Date.now();
+    // Voice anywhere keeps a server with the model loaded; whisper-cli stays the fallback.
+    if (app.voiceAnywhere) {
+      const text = await whisperServer.transcribe({ cliPath: status.runtime.cliPath, modelPath, wav, language: multilingual ? lang || 'auto' : 'en', prompt, partial, threads });
+      if (text !== null) return { text: cleanTranscript(text), durationMs: Date.now() - started };
+    }
+    const file = join(paths().tmp, `dictation-${newId()}.wav`);
+    await writeFile(file, wav);
+    const args = ['-m', modelPath, '-f', file, '-nt', '-np', '-l', multilingual ? lang || 'auto' : 'en', '-t', String(threads)];
+    if (partial) args.push('-bs', '1', '-bo', '1');
+    if (prompt) args.push('--prompt', prompt);
     try {
       const output = await new Promise<string>((resolve, reject) => {
         const child = spawn(status.runtime!.cliPath, args, { cwd: status.runtime!.dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
