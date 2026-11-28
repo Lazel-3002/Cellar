@@ -1,5 +1,5 @@
 /**
- * What `call(module, task)` accepts, kept free of imports: the tool definition and the registry both
+ * What `use_module(module, task)` accepts, kept free of imports: the tool definition and the registry both
  * read this at load time, and the registry pulls in the whole app (chat, Code, Design, Math, Voice),
  * so the two must not depend on each other while modules are still initializing.
  */
@@ -58,7 +58,7 @@ export function moduleReadOnly(module: ModuleId, action: string): boolean {
   return RESERVED_ACTIONS.has(action) || (READ_ONLY_ACTIONS[module] ?? []).includes(action);
 }
 
-/** The catalogue as the model sees it, inside the `call` tool's description. */
+/** The catalogue as the model sees it, inside the `use_module` tool's description. */
 export function describeModules(): string {
   return MODULE_IDS.map(
     (id) => `${id}:\n${MODULE_ACTIONS[id].map((a) => `  - ${a.action}(${a.params})${a.long ? ' [starts work; poll with status]' : ''} — ${a.summary}`).join('\n')}`,

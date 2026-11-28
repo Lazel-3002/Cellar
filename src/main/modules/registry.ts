@@ -1,5 +1,5 @@
 /**
- * `call(module, task)`: one interface for a chat to hand work to the rest of Cellar instead of
+ * `use_module(module, task)`: one interface for a chat to hand work to the rest of Cellar instead of
  * redoing it inline. Every module takes the same `{ action, params }` task and answers the same
  * `{ status, result, stdout? }` shape.
  *
@@ -310,7 +310,7 @@ class ModuleRegistry {
     return {
       status: 'success',
       result: { task_id: job.id, state: 'running', conversation_id: conversationId },
-      stdout: `Started ${module} ${action}. It runs in its own conversation, which the user can watch. Poll with call("${module}", { "action": "status", "params": { "task_id": "${job.id}" } }).`,
+      stdout: `Started ${module} ${action}. It runs in its own conversation, which the user can watch. Poll with use_module("${module}", { "action": "status", "params": { "task_id": "${job.id}" } }).`,
     };
   }
 

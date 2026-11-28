@@ -1,9 +1,10 @@
 import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { codePermissionMode } from '@shared/code-commands';
 import type { TaskState } from '@shared/types/agent';
-import type { CodeSessionInfo, CodeStartOptions } from '@shared/types/code';
+import type { CodeSessionInfo, CodeStartOptions, RepoInfo } from '@shared/types/code';
 import { settings } from '../services/settings';
+import { createDatedFolder } from '../system/dated-folder';
 import { paths } from '../system/paths';
 import { branchExists, branchSlug, createWorktree, findMemoryFile, headCommit, repoInfo } from './git';
 import type { MemoryText } from './prompt';
@@ -13,12 +14,25 @@ const MAX_MEMORY_CHARS = 24_000;
 /** Folder name for a repository's worktrees: letters, digits, dashes. */
 const safeName = (name: string) => name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'repo';
 
+type SessionFolder = Pick<RepoInfo, 'path' | 'name' | 'isGit' | 'branch' | 'branches'>;
+
 /**
- * Initial state of a Code session: resolves the repository and, for git repositories when asked,
- * creates a worktree on a new `cellar/<slug>` branch so the agent's work stays isolated.
+ * The folder of a session started without one: ~/.cellar/code/sessions/<date>-<id>, new and empty.
+ * It is deliberately a plain folder (no `git init`), and git is not asked about it, so a repository
+ * further up can never take its place.
+ */
+async function newSessionFolder(conversationId: string): Promise<SessionFolder> {
+  const path = await createDatedFolder(join(paths().cellarHome, 'code', 'sessions'), conversationId);
+  return { path, name: basename(path), isGit: false, branches: [] };
+}
+
+/**
+ * Initial state of a Code session: resolves the repository (or makes a new folder when the user chose
+ * none) and, for git repositories when asked, creates a worktree on a new `cellar/<slug>` branch so
+ * the agent's work stays isolated.
  */
 export async function prepareCodeSession(conversationId: string, options: CodeStartOptions, request: string): Promise<TaskState> {
-  const info = await repoInfo(options.folder);
+  const info = options.folder ? await repoInfo(options.folder) : await newSessionFolder(conversationId);
   const short = conversationId.replace(/-/g, '').slice(0, 6);
   let workDir = info.path;
   const code: CodeSessionInfo = { repoRoot: info.path, repoName: info.name, isGit: info.isGit, worktree: false, mode: options.mode };
@@ -38,11 +52,12 @@ export async function prepareCodeSession(conversationId: string, options: CodeSt
   }
 
   const app = settings.get();
-  const recent = app.recentRepos.filter((r) => r.toLowerCase() !== info.path.toLowerCase());
-  settings.update({ recentRepos: [info.path, ...recent], codeMode: options.mode, codeAutoAcceptEdits: options.autoAcceptEdits, ...(info.isGit ? { codeUseWorktrees: options.worktree } : {}) });
+  // Only folders the user picked are remembered (as in Cowork): the new ones would crowd them out.
+  const recent = options.folder ? { recentRepos: [info.path, ...app.recentRepos.filter((r) => r.toLowerCase() !== info.path.toLowerCase())] } : {};
+  settings.update({ ...recent, codeMode: options.mode, codeAutoAcceptEdits: options.autoAcceptEdits, ...(info.isGit ? { codeUseWorktrees: options.worktree } : {}) });
 
   return {
-    folder: info.path,
+    folder: options.folder ? info.path : null,
     workDir,
     permissionMode: codePermissionMode(options.mode, options.autoAcceptEdits),
     status: 'running',

@@ -1,4 +1,4 @@
-import { memo, useMemo, type AnchorHTMLAttributes, type CSSProperties, type ComponentType, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type AnchorHTMLAttributes, type CSSProperties, type ComponentType, type ReactNode } from 'react';
 import { usePacedText } from '@/lib/usePacedText';
 import { useSettings } from '@/lib/queries';
 import { createCodePlugin } from '@streamdown/code';
@@ -75,6 +75,7 @@ export interface SmoothStreaming {
   unit: 'word' | 'char';
   /** Words let out per second; 0 shows them as fast as the model sends them. */
   pace: number;
+  startColor: string;
 }
 
 /** The Smooth streaming settings, or null when it's off. */
@@ -82,15 +83,44 @@ export function useSmoothStreaming(): SmoothStreaming | null {
   const { data: s } = useSettings();
   return useMemo(() => {
     if (!(s?.smoothStreaming ?? true)) return null;
-    return { fadeMs: s?.smoothFadeMs ?? 900, staggerMs: s?.smoothStaggerMs ?? 45, blurPx: s?.smoothBlurPx ?? 10, risePx: s?.smoothRisePx ?? 6, unit: s?.smoothUnit ?? 'word', pace: s?.smoothPace ?? 12 };
-  }, [s?.smoothStreaming, s?.smoothFadeMs, s?.smoothStaggerMs, s?.smoothBlurPx, s?.smoothRisePx, s?.smoothUnit, s?.smoothPace]);
+    return {
+      fadeMs: s?.smoothFadeMs ?? SMOOTH_DEFAULTS.fadeMs,
+      staggerMs: s?.smoothStaggerMs ?? SMOOTH_DEFAULTS.staggerMs,
+      blurPx: s?.smoothBlurPx ?? SMOOTH_DEFAULTS.blurPx,
+      risePx: s?.smoothRisePx ?? SMOOTH_DEFAULTS.risePx,
+      unit: s?.smoothUnit ?? SMOOTH_DEFAULTS.unit,
+      pace: s?.smoothPace ?? SMOOTH_DEFAULTS.pace,
+      startColor: s?.smoothFadeStartColor ?? SMOOTH_DEFAULTS.startColor,
+    };
+  }, [s?.smoothStreaming, s?.smoothFadeMs, s?.smoothStaggerMs, s?.smoothBlurPx, s?.smoothRisePx, s?.smoothUnit, s?.smoothPace, s?.smoothFadeStartColor]);
 }
 
+/** Matches the defaults in main/services/settings.ts; the Reset button in Settings uses these too. */
+export const SMOOTH_DEFAULTS: SmoothStreaming = { fadeMs: 700, staggerMs: 35, blurPx: 6, risePx: 4, unit: 'word', pace: 0, startColor: '#737373' };
+
+
+/** True while `on`, and for `ms` after it turns off. Switches in the same render, so nothing flashes. */
+function useTrailing(on: boolean, ms: number): boolean {
+  const [wasOn, setWasOn] = useState(on);
+  const [tail, setTail] = useState(false);
+  if (on !== wasOn) {
+    setWasOn(on);
+    setTail(!on && ms > 0);
+  }
+  useEffect(() => {
+    if (!tail) return;
+    const t = setTimeout(() => setTail(false), ms);
+    return () => clearTimeout(t);
+  }, [tail, ms]);
+  return on || tail;
+}
 
 export const Markdown = memo(function Markdown({ content: rawContent, streaming: rawStreaming, smooth, conversationId, className, artifacts = true }: MarkdownProps) {
   const paced = usePacedText(rawContent, !!rawStreaming, smooth?.pace);
   const content = paced.text;
-  const streaming = rawStreaming || paced.revealing;
+  const writing = !!rawStreaming || paced.revealing;
+  // Static mode drops the animation, so stay in streaming mode until the last words finish fading.
+  const streaming = useTrailing(writing, smooth ? smooth.fadeMs : 0);
   const pageLinks = usePageLinks();
   const source = useMemo(() => {
     const withPages = pageLinks ? withPageLinks(content, pageLinks.pageCount) : content;
@@ -139,11 +169,14 @@ export const Markdown = memo(function Markdown({ content: rawContent, streaming:
   const animated = useMemo(
     () =>
       smooth
-        ? { animation: 'cellarSmooth', duration: smooth.fadeMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', sep: smooth.unit, stagger: smooth.unit === 'char' ? Math.round(smooth.staggerMs / 4) : smooth.staggerMs, maxBacklogMs: Math.max(400, smooth.fadeMs) }
+        ? // No stagger: Streamdown zeroes a word's delay on the next token, so globals.css ignores it.
+          { animation: 'cellarSmooth', duration: smooth.fadeMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', sep: smooth.unit, stagger: 0 }
         : false,
     [smooth],
   );
-  const smoothVars = smooth ? ({ '--cellar-smooth-blur': `${smooth.blurPx}px`, '--cellar-smooth-rise': `${smooth.risePx}px` } as CSSProperties) : undefined;
+  const smoothVars = smooth
+    ? ({ '--cellar-smooth-fade': `${smooth.fadeMs}ms`, '--cellar-smooth-blur': `${smooth.blurPx}px`, '--cellar-smooth-rise': `${smooth.risePx}px`, '--cellar-smooth-start-color': smooth.startColor } as CSSProperties)
+    : undefined;
 
   const body = (
     <Streamdown
@@ -151,7 +184,7 @@ export const Markdown = memo(function Markdown({ content: rawContent, streaming:
       mode={streaming ? 'streaming' : 'static'}
       isAnimating={streaming}
       animated={animated}
-      caret={streaming ? 'block' : undefined}
+      caret={writing ? 'block' : undefined}
       plugins={plugins}
       shikiTheme={['github-light', 'github-dark-default']}
       controls={{ table: true, code: true, mermaid: { download: true, copy: true, fullscreen: true, panZoom: true } }}
@@ -163,5 +196,11 @@ export const Markdown = memo(function Markdown({ content: rawContent, streaming:
       {source}
     </Streamdown>
   );
-  return smoothVars ? <div style={{ ...smoothVars, display: 'contents' }}>{body}</div> : body;
+  return smoothVars ? (
+    <div className="cellar-smooth" style={{ ...smoothVars, display: 'contents' }}>
+      {body}
+    </div>
+  ) : (
+    body
+  );
 });

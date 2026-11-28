@@ -126,7 +126,7 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
 
 export function Field({ label, description, children, className, stacked }: { label: ReactNode; description?: ReactNode; children: ReactNode; className?: string; stacked?: boolean }) {
   return (
-    <div className={cn('flex gap-4 py-3', stacked ? 'flex-col gap-2' : 'items-center justify-between', className)}>
+    <div data-setting={typeof label === 'string' ? label : undefined} className={cn('flex gap-4 py-3', stacked ? 'flex-col gap-2' : 'items-center justify-between', className)}>
       <div className="min-w-0">
         <div className="text-[13.5px] text-foreground">{label}</div>
         {description && <div className="mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">{description}</div>}

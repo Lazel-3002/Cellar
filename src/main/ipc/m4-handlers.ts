@@ -97,14 +97,13 @@ export function registerM4Handlers(): void {
   handle('plugins:marketplace:search', async (query) => {
     const validated = z.object({
       search: z.string().optional(),
-      sort: z.enum(['downloads', 'likes', 'lastModified']).optional(),
+      sort: z.enum(['stars', 'updated']).optional(),
       limit: z.number().int().positive().max(100).optional(),
     }).parse(query);
     return searchMarketplace(validated);
   });
   handle('plugins:marketplace:install', async (repoId) => {
-    const results = await installFromMarketplace(z.string().min(1).max(4096).parse(repoId));
-    return results[0] ?? null;
+    return installFromMarketplace(z.string().min(1).max(200).parse(repoId));
   });
 
   handle('commands:list', (s) => listCommands(scope.parse(s)));

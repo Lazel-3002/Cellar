@@ -11,6 +11,7 @@ import { errorMessage } from '../lib/util';
 import { relPath } from './changes';
 import { codeSession } from './context';
 import { findMemoryFile, removeWorktree, repoInfo } from './git';
+import { disposeBackgroundCommands } from '../agent/tools/background';
 import { lsp } from './lsp';
 import { deleteSnapshots } from './snapshots';
 import { terminals } from './terminal';
@@ -65,6 +66,7 @@ export function registerCodeHandlers(): void {
     const session = await codeSession(sessionId).catch(() => null);
     chat.stopConversation(sessionId);
     terminals.killForConversation(sessionId);
+    disposeBackgroundCommands(sessionId);
     await lsp.disposeForSession(sessionId);
     if (session && removeWorktreeToo && session.code.worktree) {
       // Give stopped commands and terminals a moment to release their handles on the folder.

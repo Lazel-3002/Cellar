@@ -18,6 +18,8 @@ export function builtInCommands(scope: ToolScope): CommandInfo[] {
     { name: 'remember', description: 'Save something to memory', argumentHint: '<what to remember>', source: 'built-in' },
     { name: 'update-memory', description: 'Look through this chat and remember anything worth keeping', source: 'built-in' },
     { name: 'context', description: 'Show the context window breakdown for this conversation', source: 'built-in' },
+    { name: 'compact', description: 'Summarize this conversation so far to free up context', argumentHint: '[what to keep]', source: 'built-in' },
+    { name: 'kv', description: "Show, keep (save) or delete this conversation's saved model context", argumentHint: '[save | clear]', source: 'built-in' },
   ];
   if (scope !== 'code') return common;
   return [

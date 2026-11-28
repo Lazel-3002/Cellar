@@ -113,3 +113,22 @@ export function artifactsForConversation(conversationId: string): Artifact[] {
 export function discardIncognitoArtifacts(conversationId: string): void {
   memory.delete(conversationId);
 }
+
+/** Writes an incognito chat's artifacts into a saved chat, keeping their ids and versions. */
+export function saveIncognitoArtifacts(fromConversationId: string, toConversationId: string): void {
+  for (const a of memory.get(fromConversationId) ?? []) {
+    run(
+      'INSERT INTO artifacts (id, conversation_id, message_id, identifier, type, title, language, content, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      a.id,
+      toConversationId,
+      a.messageId,
+      a.identifier,
+      a.type,
+      a.title,
+      a.language,
+      a.content,
+      a.version,
+      a.createdAt,
+    );
+  }
+}

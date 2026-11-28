@@ -16,8 +16,9 @@ function nextWordEnd(text: string, from: number): number {
  */
 export function usePacedText(target: string, streaming: boolean, wordsPerSecond: number | null | undefined): { text: string; revealing: boolean } {
   const on = !!wordsPerSecond;
-  const [shown, setShown] = useState(() => (on && streaming ? 0 : target.length));
-  const shownRef = useRef(shown);
+  const shownRef = useRef(on && streaming ? 0 : target.length);
+  // Re-renders after each step; a counter, since the position alone can repeat after a reset.
+  const [, setStep] = useState(0);
   const targetRef = useRef(target);
   targetRef.current = target;
 
@@ -43,14 +44,21 @@ export function usePacedText(target: string, streaming: boolean, wordsPerSecond:
         carry = 0;
         let i = shownRef.current;
         while (steps-- > 0 && i < text.length) i = nextWordEnd(text, i);
-        shownRef.current = i;
-        setShown(i);
+        if (i !== shownRef.current) {
+          shownRef.current = i;
+          setStep((n) => n + 1);
+        }
       }
-      if (shownRef.current < targetRef.current.length) frame = requestAnimationFrame(tick);
+      // Keep ticking even when caught up: the render that ends this effect (`behind` false) is what
+      // stops the loop. Stopping here stalled for good when more text arrived before that render,
+      // since `behind` then stayed true and the effect never ran again.
+      frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [behind, wordsPerSecond, target]);
+    // Not keyed on `target`: the loop reads targetRef, and restarting it on every token threw away
+    // the time carried toward the next word, so a fast model stalled the reveal.
+  }, [behind, wordsPerSecond]);
 
   if (!on) return { text: target, revealing: false };
   return { text: target.slice(0, shownRef.current), revealing: behind };

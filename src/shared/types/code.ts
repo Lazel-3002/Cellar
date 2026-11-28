@@ -10,7 +10,7 @@ import type { ModelRef } from './models';
 export type CodeMode = 'ask' | 'plan' | 'code';
 
 export interface CodeSessionInfo {
-  /** The repository (top level) or folder the user picked. */
+  /** The repository (top level) or folder the user picked, or the new folder Cellar made when they picked none. */
   repoRoot: string;
   repoName: string;
   isGit: boolean;
@@ -26,7 +26,8 @@ export interface CodeSessionInfo {
 }
 
 export interface CodeStartOptions {
-  folder: string;
+  /** Null when the user picked none: the session gets a new folder under ~/.cellar/code/sessions. */
+  folder: string | null;
   mode: CodeMode;
   /** Code mode only: apply file edits without asking. */
   autoAcceptEdits: boolean;
