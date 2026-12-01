@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { formatBytes } from '../../lib/util';
 import { DOCUMENT_EXTENSIONS, extractDocumentText } from '../documents';
 import { globFiles, globToRegExp, IGNORED_DIRS, walk } from '../glob';
+import { applyTextEdit, type TextEdit } from './edit-match';
 import { defineTool, ToolError, type ToolContext } from './types';
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'psd']);
@@ -29,7 +30,8 @@ const isBinary = (buf: Buffer) => buf.subarray(0, 8000).includes(0);
 const extOf = (path: string) => extname(path).slice(1).toLowerCase();
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-async function readTextFile(abs: string, rel: string): Promise<string> {
+/** A text file's contents, with its byte-order mark apart so that writing it back can keep it. */
+async function readTextWithBom(abs: string, rel: string): Promise<{ bom: string; text: string }> {
   const info = await statOrNull(abs);
   if (!info) throw new ToolError(`${rel} does not exist.`);
   if (info.isDirectory()) throw new ToolError(`${rel} is a folder. Use list_dir to see what is inside.`);
@@ -37,7 +39,7 @@ async function readTextFile(abs: string, rel: string): Promise<string> {
   const buf = await readFile(abs);
   if (isBinary(buf)) throw new ToolError(`${rel} is a binary file and cannot be read as text.`);
   const text = buf.toString('utf8');
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  return text.charCodeAt(0) === 0xfeff ? { bom: text[0], text: text.slice(1) } : { bom: '', text };
 }
 
 export const listDir = defineTool({
@@ -116,7 +118,7 @@ export const readFileTool = defineTool({
     } else if (IMAGE_EXTENSIONS.has(ext)) {
       throw new ToolError(`${rel} is an image. Images cannot be read as text.`);
     } else {
-      text = await readTextFile(abs, rel);
+      ({ text } = await readTextWithBom(abs, rel));
     }
     if (!text) return `${rel} is empty.`;
 
@@ -175,40 +177,16 @@ export const writeFileTool = defineTool({
   },
 });
 
-const count = (haystack: string, needle: string) => (needle ? haystack.split(needle).length - 1 : 0);
-
-interface EditSpec {
-  old_string: string;
-  new_string: string;
-  replace_all?: boolean;
-}
-
-/** One exact-text replacement on `text`; `label` ("Edit 3: ") says which one of several failed. */
-function replaceText(text: string, edit: EditSpec, rel: string, label = '') {
-  if (!edit.old_string) throw new ToolError(`${label}old_string is empty. To create a file use write_file.`);
-  if (edit.old_string === edit.new_string) throw new ToolError(`${label}old_string and new_string are the same, so there is nothing to change.`);
-  let oldText = edit.old_string;
-  let newText = edit.new_string;
-  let matches = count(text, oldText);
-  if (matches === 0 && text.includes('\r\n') && !oldText.includes('\r\n')) {
-    oldText = oldText.replace(/\n/g, '\r\n');
-    newText = newText.replace(/\r?\n/g, '\r\n');
-    matches = count(text, oldText);
-  }
-  if (matches === 0) throw new ToolError(`${label}old_string was not found in ${rel}. Read the file again and copy the exact text, including spaces and line breaks.`);
-  if (matches > 1 && !edit.replace_all) {
-    throw new ToolError(`${label}old_string appears ${matches} times in ${rel}. Include more of the surrounding text so it is unique, or set replace_all to true.`);
-  }
-  const next = edit.replace_all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
-  return { next, matches: edit.replace_all ? matches : 1 };
-}
-
-async function planEdit(args: { path: string } & EditSpec, ctx: ToolContext) {
+async function planEdit(args: { path: string } & TextEdit, ctx: ToolContext) {
   const abs = await ctx.workspace.resolve(args.path);
   const rel = ctx.workspace.relative(abs);
-  const text = await readTextFile(abs, rel);
-  return { abs, rel, ...replaceText(text, args, rel) };
+  const { bom, text } = await readTextWithBom(abs, rel);
+  const outcome = applyTextEdit(text, args, rel);
+  return { abs, rel, ...outcome, next: bom + outcome.next };
 }
+
+/** Told to the model after a near match, so it does not go on assuming the file reads as it wrote it. */
+const nearMatchNote = (ignored: string) => ` old_string was not an exact match: it was found by ignoring ${ignored}. Read the lines again before editing them further.`;
 
 export const editFileTool = defineTool({
   name: 'edit_file',
@@ -222,7 +200,7 @@ export const editFileTool = defineTool({
   }),
   async approval(args, ctx) {
     const plan = await planEdit(args, ctx);
-    return { kind: 'edit', title: `Edit ${plan.rel}`, path: plan.rel, exists: true, diff: { oldText: args.old_string, newText: args.new_string } };
+    return { kind: 'edit', title: `Edit ${plan.rel}`, path: plan.rel, exists: true, diff: { oldText: plan.before, newText: plan.after } };
   },
   async run(args, ctx) {
     const plan = await planEdit(args, ctx);
@@ -230,7 +208,7 @@ export const editFileTool = defineTool({
     await writeFile(plan.abs, plan.next, 'utf8');
     ctx.recordFile({ absolutePath: plan.abs, action: 'modified', tool: 'edit_file', bytes: Buffer.byteLength(plan.next) });
     const problems = (await ctx.afterChange?.(plan.abs)) ?? '';
-    return `Edited ${plan.rel} (${plan.matches} replacement${plan.matches === 1 ? '' : 's'}).${problems}`;
+    return `Edited ${plan.rel} (${plan.matches} replacement${plan.matches === 1 ? '' : 's'}).${plan.ignored ? nearMatchNote(plan.ignored) : ''}${problems}`;
   },
 });
 
@@ -241,17 +219,25 @@ const editSpec = z.object({
 });
 
 /** Applies the edits one after another to the text, so a later one sees the result of an earlier one. Nothing is written if any fails. */
-async function planMultiEdit(args: { path: string; edits: EditSpec[] }, ctx: ToolContext) {
+async function planMultiEdit(args: { path: string; edits: TextEdit[] }, ctx: ToolContext) {
   const abs = await ctx.workspace.resolve(args.path);
   const rel = ctx.workspace.relative(abs);
-  let text = await readTextFile(abs, rel);
-  let replacements = 0;
-  args.edits.forEach((edit, i) => {
-    const done = replaceText(text, edit, rel, args.edits.length > 1 ? `Edit ${i + 1} of ${args.edits.length}: ` : '');
-    text = done.next;
-    replacements += done.matches;
+  const file = await readTextWithBom(abs, rel);
+  let text = file.text;
+  const outcomes = args.edits.map((edit, i) => {
+    const outcome = applyTextEdit(text, edit, rel, args.edits.length > 1 ? `Edit ${i + 1} of ${args.edits.length}: ` : '');
+    text = outcome.next;
+    return outcome;
   });
-  return { abs, rel, next: text, replacements };
+  return {
+    abs,
+    rel,
+    next: file.bom + text,
+    replacements: outcomes.reduce((sum, o) => sum + o.matches, 0),
+    ignored: [...new Set(outcomes.flatMap((o) => o.ignored ?? []))].join('; '),
+    before: outcomes.map((o) => o.before).join('\n⋯\n'),
+    after: outcomes.map((o) => o.after).join('\n⋯\n'),
+  };
 }
 
 export const multiEditTool = defineTool({
@@ -270,7 +256,7 @@ export const multiEditTool = defineTool({
       title: `Edit ${plan.rel}`,
       path: plan.rel,
       exists: true,
-      diff: { oldText: args.edits.map((e) => e.old_string).join('\n⋯\n'), newText: args.edits.map((e) => e.new_string).join('\n⋯\n') },
+      diff: { oldText: plan.before, newText: plan.after },
     };
   },
   async run(args, ctx) {
@@ -279,7 +265,7 @@ export const multiEditTool = defineTool({
     await writeFile(plan.abs, plan.next, 'utf8');
     ctx.recordFile({ absolutePath: plan.abs, action: 'modified', tool: 'multi_edit', bytes: Buffer.byteLength(plan.next) });
     const problems = (await ctx.afterChange?.(plan.abs)) ?? '';
-    return `Edited ${plan.rel} (${args.edits.length} edit${args.edits.length === 1 ? '' : 's'}, ${plan.replacements} replacement${plan.replacements === 1 ? '' : 's'}).${problems}`;
+    return `Edited ${plan.rel} (${args.edits.length} edit${args.edits.length === 1 ? '' : 's'}, ${plan.replacements} replacement${plan.replacements === 1 ? '' : 's'}).${plan.ignored ? nearMatchNote(plan.ignored) : ''}${problems}`;
   },
 });
 

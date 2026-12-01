@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AgentPart } from '../../src/shared/types/agent';
 import type { Message, StreamEvent } from '../../src/shared/types/chat';
 import { globToRegExp } from '../../src/main/agent/glob';
-import { buildTaskHistory, historyTokens, thinkingStart, transcriptForSummary } from '../../src/main/agent/history';
+import { buildTaskHistory, fileActivity, historyTokens, tailStart, thinkingStart, transcriptForSummary } from '../../src/main/agent/history';
 import { measuredTokens } from '../../src/shared/context-usage';
 import { htmlToText, parseDuckDuckGoHtml, parseSearxngJson } from '../../src/main/agent/html';
 import { parseLooseJson, parseTextToolCall, textProtocolInstructions, ToolCallTagSplitter, type CallSplitPart } from '../../src/main/agent/text-protocol';
@@ -332,6 +332,57 @@ describe('buildTaskHistory', () => {
     expect(history[0].content).toContain('<context_summary>');
     expect(history[0].content).toContain('the user refused to create b.md');
     expect(history[0].content.endsWith('Tidy up')).toBe(true);
+  });
+
+  it('sends the rounds a compaction kept, and summarizes them the next time', async () => {
+    const compacted: AgentPart[] = [...parts, { type: 'compaction', round: 3, tailFrom: 1, summary: 'Listed files.', files: 'Files read but not changed:\n- a.md', compactedRounds: 1 }];
+    const branch = [user('u1', 'Tidy up'), assistant('a1', compacted)];
+    const history = await buildTaskHistory(branch, { protocol: 'native', vision: false, trimOldResults: false });
+    expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
+    expect(history[0].content).toContain('Listed files.\n\nFiles read but not changed:\n- a.md');
+    expect(history[2].content).toBe('The user denied this action.');
+    expect(history.some((m) => m.content === 'Let me look.')).toBe(false);
+    const transcript = transcriptForSummary(branch, 'a1', 2, 10_000);
+    expect(transcript).toContain('Listed files.');
+    expect(transcript).toContain('Tool write_file');
+    expect(transcript).not.toContain('Done.');
+    // The list is rebuilt from the calls, so the summarizer is not asked to carry it.
+    expect(transcript).not.toContain('Files read but not changed');
+  });
+
+  it('keeps the newest rounds that fit through a compaction', async () => {
+    const read = (round: number, chars: number): AgentPart => ({ type: 'tool', id: `r${round}`, round, name: 'read_file', argsText: '', args: { path: `${round}.txt` }, status: 'done', result: 'x'.repeat(chars) });
+    const branch = [user('u1', 'Read'), assistant('a1', [read(0, 360), read(1, 360), read(2, 360), read(3, 360)])];
+    const options = { protocol: 'native' as const, vision: false };
+    const start = (budget: number, newestBudget = budget) => tailStart(branch, 4, options, { budget, newestBudget, countThinking: false });
+    // Each round is a little over 100 tokens.
+    expect(await start(250)).toBe(2);
+    expect(await start(50)).toBe(4);
+    // The newest round may be larger than the budget for the older ones.
+    expect(await start(50, 150)).toBe(3);
+    // With nothing older to summarize, the first round is left for the summary.
+    expect(await start(10_000)).toBe(1);
+    const earlier = [user('u0', 'Before'), assistant('a0', [{ type: 'text', round: 0, text: 'Earlier answer' }]), ...branch];
+    expect(await tailStart(earlier, 4, options, { budget: 10_000, newestBudget: 10_000, countThinking: false })).toBe(0);
+  });
+
+  it('lists the files the summarized rounds read and changed', () => {
+    const tool = (round: number, name: string, args: Record<string, unknown>, status: 'done' | 'error' = 'done'): AgentPart => ({ type: 'tool', id: `${name}${round}`, round, name, argsText: '', args, status });
+    const branch = [
+      user('u0', 'Before'),
+      assistant('a0', [tool(0, 'read_file', { path: './old.ts' }), tool(1, 'read_file', { path: 'src\\a.ts' })]),
+      user('u1', 'Go'),
+      assistant('a1', [
+        tool(0, 'edit_file', { path: 'src/a.ts' }),
+        tool(1, 'write_file', { path: 'failed.ts' }, 'error'),
+        tool(2, 'delete_file', { path: 'gone.ts' }),
+        tool(3, 'move_file', { from: 'b.ts', to: 'c.ts' }),
+        tool(4, 'read_file', { path: 'later.ts' }),
+      ]),
+    ];
+    expect(fileActivity(branch, 4, 10)).toBe('Files changed so far:\n- src/a.ts\n- gone.ts (deleted)\n- c.ts (moved from b.ts)\n\nFiles read but not changed:\n- old.ts');
+    expect(fileActivity(branch, 4, 2)).toContain('- c.ts (moved from b.ts)\n- (and 1 earlier)');
+    expect(fileActivity([user('u', 'Hi')], 0, 10)).toBe('');
   });
 
   it('keeps the summary when a reminder note follows a /compact', async () => {

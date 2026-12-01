@@ -156,6 +156,14 @@ export function compactionResume(branch: Message[]): { messageIndex: number; par
   return { ...compaction, keepFrom: compaction.part.wholeTurn ? compaction.messageIndex + 1 : compaction.messageIndex - 1 };
 }
 
+/** What stands in for the compacted work: the model's summary and the list of files it touched. */
+export const compactedText = (part: CompactionPart) => [part.summary, part.files].filter(Boolean).join('\n\n');
+
+/** The first round of message `index` that a request still carries after `compaction`. */
+function firstRoundSent(compaction: { messageIndex: number; part: CompactionPart } | null, index: number): number {
+  return compaction && index === compaction.messageIndex ? (compaction.part.tailFrom ?? compaction.part.round) : 0;
+}
+
 export const withContextSummary = (summary: string, content: string) =>
   `<context_summary>\nEarlier work on this task, summarized to save space:\n${summary}\n</context_summary>\n\n${content}`;
 
@@ -165,7 +173,7 @@ export const withContextSummary = (summary: string, content: string) =>
  */
 export function orphanSummary(branch: Message[], compaction: { part: CompactionPart; keepFrom: number }): ProviderMessage | null {
   const resume = branch[compaction.keepFrom];
-  return resume && resume.role !== 'user' ? { role: 'user', content: withContextSummary(compaction.part.summary, '(Continue from this summary.)') } : null;
+  return resume && resume.role !== 'user' ? { role: 'user', content: withContextSummary(compactedText(compaction.part), '(Continue from this summary.)') } : null;
 }
 
 /**
@@ -195,13 +203,12 @@ export async function buildTaskHistory(branch: Message[], options: HistoryOption
     const summaryHost = compaction && m.role === 'user' && i === compaction.keepFrom;
     if (m.role === 'user') {
       const body = await withAttachments(m.content, m.attachments, options.vision);
-      if (summaryHost) body.content = withContextSummary(compaction.part.summary, body.content);
+      if (summaryHost) body.content = withContextSummary(compactedText(compaction.part), body.content);
       out.push({ role: 'user', ...body });
     } else if (m.role === 'assistant') {
       const kept = options.thinkingFrom !== undefined && i >= options.thinkingFrom;
       if (m.parts?.length) {
-        const fromRound = compaction && i === compaction.messageIndex ? compaction.part.round : 0;
-        out.push(...(await roundsToMessages(groupRounds(m.parts, fromRound), options, kept || i === lastAssistant, i === lastAssistant, fresh)));
+        out.push(...(await roundsToMessages(groupRounds(m.parts, firstRoundSent(compaction, i)), options, kept || i === lastAssistant, i === lastAssistant, fresh)));
       } else if (m.content.trim() && m.status !== 'error') {
         out.push({ role: 'assistant', content: m.content, ...(kept && m.reasoning ? { reasoning: m.reasoning } : {}) });
       }
@@ -219,6 +226,77 @@ export function historyTokens(messages: ProviderMessage[], countThinking = false
   }, 0);
 }
 
+/**
+ * The first of the current reply's latest rounds to keep word for word through a compaction made
+ * before round `beforeRound`; `beforeRound` itself when none is kept. Rounds are taken newest first
+ * while they fit in `budget` estimated tokens; the newest alone may take up to `newestBudget`. Unless
+ * earlier replies are being summarized too, the oldest round is left for the summary.
+ */
+export async function tailStart(
+  branch: Message[],
+  beforeRound: number,
+  options: Pick<HistoryOptions, 'protocol' | 'vision' | 'freshScreens'>,
+  limits: { budget: number; newestBudget: number; countThinking: boolean },
+): Promise<number> {
+  const index = branch.length - 1;
+  const compaction = compactionResume(branch);
+  const rounds = groupRounds(branch[index]?.parts ?? [], firstRoundSent(compaction, index)).filter((r) => r.index < beforeRound);
+  // The current reply answers the message before it: anything older is a finished turn.
+  const olderTurns = index - 1 > (compaction?.keepFrom ?? 0);
+  if (!olderTurns) rounds.shift();
+  const fresh = freshScreens(branch, options.freshScreens);
+  let start = beforeRound;
+  let used = 0;
+  for (const round of rounds.reverse()) {
+    const messages = await roundsToMessages([round], { ...options, trimOldResults: false }, true, false, fresh);
+    used += historyTokens(messages, limits.countThinking);
+    const limit = start === beforeRound ? Math.max(limits.budget, limits.newestBudget) : limits.budget;
+    if (used > limit) break;
+    start = round.index;
+  }
+  return start;
+}
+
+const CHANGING_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit', 'delete_file', 'move_file', 'create_docx', 'create_xlsx', 'create_pptx', 'create_pdf']);
+const READING_TOOLS = new Set(['read_file', 'view_image']);
+
+/**
+ * The files read and changed up to round `beforeRound` of the last message, from the tool calls that
+ * succeeded: a summary can forget or garble a path, this list cannot. It covers the whole branch, so
+ * a later compaction loses nothing an earlier one listed. At most `max` of each, the latest ones.
+ */
+export function fileActivity(branch: Message[], beforeRound: number, max: number): string {
+  // Sets keep insertion order: touching a path again moves it to the end.
+  const read = new Set<string>();
+  const changed = new Set<string>();
+  const touch = (set: Set<string>, path: string) => {
+    set.delete(path);
+    set.add(path);
+  };
+  for (const [i, m] of branch.entries()) {
+    for (const part of m.parts ?? []) {
+      if (part.type !== 'tool' || part.status !== 'done') continue;
+      if (i === branch.length - 1 && part.round >= beforeRound) continue;
+      const arg = (name: string) => {
+        const value = part.args?.[name];
+        return typeof value === 'string' ? value.trim().replace(/\\/g, '/').replace(/^\.\//, '') : '';
+      };
+      if (part.name === 'move_file') {
+        if (arg('from') && arg('to')) touch(changed, `${arg('to')} (moved from ${arg('from')})`);
+      } else if (CHANGING_TOOLS.has(part.name)) {
+        if (arg('path')) touch(changed, part.name === 'delete_file' ? `${arg('path')} (deleted)` : arg('path'));
+      } else if (READING_TOOLS.has(part.name) && arg('path')) touch(read, arg('path'));
+    }
+  }
+  const list = (title: string, paths: string[]) => {
+    if (!paths.length) return '';
+    const left = paths.length - max;
+    return `${title}:\n${paths.slice(-max).map((p) => `- ${p}`).join('\n')}${left > 0 ? `\n- (and ${left} earlier)` : ''}`;
+  };
+  const readOnly = [...read].filter((p) => !changed.has(p));
+  return [list('Files changed so far', [...changed]), list('Files read but not changed', readOnly)].filter(Boolean).join('\n\n');
+}
+
 /** Plain-text rendering of the work being compacted, for the summarization request. */
 export function transcriptForSummary(branch: Message[], currentMessageId: string, beforeRound: number, maxChars: number): string {
   const lines: string[] = [];
@@ -233,8 +311,7 @@ export function transcriptForSummary(branch: Message[], currentMessageId: string
     }
     if (m.role !== 'assistant') continue;
     const isCurrent = m.id === currentMessageId;
-    const fromRound = compaction && i === compaction.messageIndex ? compaction.part.round : 0;
-    for (const round of groupRounds(m.parts ?? [], fromRound)) {
+    for (const round of groupRounds(m.parts ?? [], firstRoundSent(compaction, i))) {
       if (isCurrent && round.index >= beforeRound) break;
       if (round.text.trim()) lines.push(`Assistant: ${round.text.trim()}`);
       for (const call of round.calls) lines.push(`Tool ${call.name}(${clip(JSON.stringify(call.args ?? {}), 300)}) → ${clip(resultForModel(call), 500)}`);

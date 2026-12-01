@@ -46,7 +46,7 @@ import { createDatedFolder } from '../system/dated-folder';
 import { paths } from '../system/paths';
 import { pdfAvailable } from './documents';
 import { latestScale, thinkingShare } from '@shared/context-usage';
-import { buildTaskHistory, historyTokens, thinkingStart, transcriptForSummary, type HistoryOptions, type ToolProtocol } from './history';
+import { buildTaskHistory, fileActivity, historyTokens, tailStart, thinkingStart, transcriptForSummary, type HistoryOptions, type ToolProtocol } from './history';
 import { buildAgentPrompt, COMPACTION_SYSTEM, compactionRequest, CONTINUE_NUDGE } from './prompt';
 import { agentPowerShell } from './shell';
 import { parseLooseJson, parseTextToolCall, TEXT_PROTOCOL_STOPS, textProtocolInstructions, ToolCallTagSplitter } from './text-protocol';
@@ -62,6 +62,13 @@ const LIVE_RESULT_CHARS = 1500;
 /** Output kept while a command runs (its tail is shown live). */
 const LIVE_OUTPUT_CHARS = 8000;
 const MAX_IDENTICAL_CALLS = 3;
+/** Compaction keeps the latest steps word for word: this share of the window, up to this many tokens. */
+const TAIL_SHARE = 0.2;
+const TAIL_MAX_TOKENS = 20_000;
+/** The newest step alone may take this share, enough for one whole file read. */
+const NEWEST_STEP_SHARE = 0.35;
+/** Room left for the summary and its file list when deciding how much can be kept. */
+const SUMMARY_ROOM_TOKENS = 1_200;
 
 /** Raised when the model repeats one call too many times; caught in `loop()` as a resumable pause, not a hard failure. */
 class RepeatedCallLimitError extends Error {}
@@ -768,8 +775,18 @@ export class TaskRunner {
     // Past the auto-compact threshold but still within the window: only summarize if that has not just happened.
     if (fits(messages) && compactedRecently) return messages;
     if (messages.length > 2) {
+      // How much of the latest work stays word for word, in estimated tokens. Nothing when this very
+      // step was just compacted and still does not fit. At most half of the free room goes to older
+      // steps, so the next compaction is not due right away.
+      const room = o.softBudget / o.scale - o.fixedTokens - SUMMARY_ROOM_TOKENS;
+      const again = lastCompaction === o.round;
+      const tail = {
+        budget: again ? 0 : Math.max(0, Math.min(Math.min(o.contextLength * TAIL_SHARE, TAIL_MAX_TOKENS) / o.scale, room / 2)),
+        newestBudget: again ? 0 : Math.max(0, Math.min((o.contextLength * NEWEST_STEP_SHARE) / o.scale, room)),
+        countThinking: keepsThinking,
+      };
       try {
-        await this.compact(run, input, o);
+        await this.compact(run, input, { ...o, tail, history: { protocol: o.protocol, vision, freshScreens } });
       } catch (err) {
         // Summarizing early is an optimization: when the request still fits, carry on without it.
         if (run.controller.signal.aborted || !fits(messages)) throw err;
@@ -777,7 +794,9 @@ export class TaskRunner {
         log.warn(`auto-compact failed, continuing: ${errorMessage(err)}`);
         return messages;
       }
-      messages = await build({ trimOldResults: true, freshScreens });
+      // The kept steps go in whole if the window takes them.
+      messages = await build({ trimOldResults: false, freshScreens });
+      if (!fits(messages)) messages = await build({ trimOldResults: true, freshScreens });
       const part = [...run.parts].reverse().find((p) => p.type === 'compaction');
       if (part?.type === 'compaction') {
         part.tokensBefore = Math.round(sizeBefore);
@@ -805,9 +824,19 @@ export class TaskRunner {
     );
   }
 
-  /** Summarize everything before the current round so the agent can keep going in a full context. */
-  private async compact(run: LiveRun, input: TaskRunInput, o: { contextLength: number; provider: Provider; load: LoadConfig; round: number }): Promise<void> {
-    const transcript = transcriptForSummary(this.branchWithLive(run, input), input.assistant.id, o.round, Math.floor(o.contextLength * 0.5 * 3.2));
+  /**
+   * Summarize the older work so the agent can keep going in a full context. The latest steps that fit
+   * `tail` are left out of the summary and stay in the history as they are.
+   */
+  private async compact(
+    run: LiveRun,
+    input: TaskRunInput,
+    o: { contextLength: number; provider: Provider; load: LoadConfig; round: number; tail: Parameters<typeof tailStart>[3]; history: Parameters<typeof tailStart>[2] },
+  ): Promise<void> {
+    const branch = this.branchWithLive(run, input);
+    const tailFrom = await tailStart(branch, o.round, o.history, o.tail);
+    const keepsLatest = tailFrom < o.round;
+    const transcript = transcriptForSummary(branch, input.assistant.id, tailFrom, Math.floor(o.contextLength * 0.5 * 3.2));
     run.state.statusMessage = 'Compacting the conversation to free up context…';
     run.emit();
     let summary = '';
@@ -815,7 +844,7 @@ export class TaskRunner {
       entry: input.entry,
       messages: [
         { role: 'system', content: COMPACTION_SYSTEM },
-        { role: 'user', content: compactionRequest(transcript) },
+        { role: 'user', content: compactionRequest(transcript, '', keepsLatest) },
       ],
       params: { ...DEFAULT_INFERENCE_PARAMS, temperature: 0.2, maxTokens: 1200 },
       thinking: 'off',
@@ -829,7 +858,8 @@ export class TaskRunner {
     summary = summary.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
     run.state.statusMessage = undefined;
     if (!summary) throw new Error('The context window is full and the model could not summarize the work so far.');
-    run.parts.push({ type: 'compaction', round: o.round, summary, compactedRounds: o.round });
+    const files = fileActivity(branch, tailFrom, o.contextLength < 16_000 ? 15 : 30);
+    run.parts.push({ type: 'compaction', round: o.round, summary, compactedRounds: tailFrom, ...(keepsLatest ? { tailFrom } : {}), ...(files ? { files } : {}) });
     this.persist(run);
     run.emit();
   }

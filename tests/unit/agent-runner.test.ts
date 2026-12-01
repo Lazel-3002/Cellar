@@ -406,6 +406,41 @@ describe('TaskRunner', () => {
       expect(compactions(done.parts)).toHaveLength(0);
     });
 
+    it('keeps the latest step word for word and lists the files it summarized', async () => {
+      currentEntry = entry({ contextLength: 32768, loadedContextLength: 32768 });
+      // Large enough that two whole reads are over the threshold even with older output shortened.
+      for (const name of ['a', 'b', 'c', 'd']) await writeFile(join(root, `${name}.txt`), Array.from({ length: 300 }, (_, i) => `${name.repeat(64)} ${i}`).join('\n'));
+      settings.update({ autoCompact: true, autoCompactThreshold: 45 });
+      let summaries = 0;
+      fake.script = (req) => {
+        if (req.messages[0].content === COMPACTION_SYSTEM) {
+          summaries++;
+          return [{ type: 'text', delta: 'Read the first files; filler.' }];
+        }
+        // After a compaction fewer tool turns are sent, so count the calls made instead.
+        const n = fake.requests.filter((r) => r.messages[0].content !== COMPACTION_SYSTEM).length - 1;
+        return n < 4 ? [call('read_file', { path: `${'abcd'[n]}.txt` }, `read${n}`)] : [{ type: 'text', delta: 'All filler.' }];
+      };
+      const { conversationId, assistantMessageId } = await startTask('Read the four files', 'ask');
+      const done = await finished(conversationId, assistantMessageId);
+      expect(done.status).toBe('complete');
+      expect(summaries).toBeGreaterThan(0);
+      const note = compactions(done.parts)[0] as { round: number; tailFrom?: number; files?: string };
+      expect(note.tailFrom).toBeLessThan(note.round);
+      expect(note.files).toContain('- a.txt');
+
+      const asked = fake.requests.findIndex((r) => r.messages[0].content === COMPACTION_SYSTEM);
+      expect(fake.requests[asked].messages[1].content).toContain('The latest steps are left out');
+      const after = fake.requests[asked + 1];
+      expect(after.messages[1].content).toContain('Files read but not changed:\n- a.txt');
+      const kept = after.messages.filter((m) => m.role === 'tool');
+      expect(kept.length).toBeGreaterThan(0);
+      // Whole, not cut down: the last line of the newest file is still there.
+      expect(kept.at(-1)!.content).toContain(`${'abcd'[note.round - 1].repeat(64)} 299`);
+      // What is kept was not also summarized.
+      expect(fake.requests[asked].messages[1].content).not.toContain(`${'abcd'[note.round - 1].repeat(64)} 0`);
+    });
+
     it('sends the request again when the server says it was too big', async () => {
       currentEntry = entry({ contextLength: 32768, loadedContextLength: 32768 });
       await bigFiles();

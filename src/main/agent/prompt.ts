@@ -84,8 +84,11 @@ export const CONTINUE_NUDGE = 'Continue with the task. If it is already complete
 
 export const COMPACTION_SYSTEM = "You compress the history of an AI agent's work so the agent can continue in a smaller context window.";
 
-/** `focus` is what the user typed after /compact. */
-export function compactionRequest(transcript: string, focus = ''): string {
+/**
+ * `focus` is what the user typed after /compact. `keepsLatest`: the latest steps are not in the
+ * transcript because the agent goes on seeing them in full.
+ */
+export function compactionRequest(transcript: string, focus = '', keepsLatest = false): string {
   return [
     'Summarize the history below for the agent itself so it can continue the task. Include:',
     "- the user's requests, in their own words where it matters",
@@ -93,6 +96,7 @@ export function compactionRequest(transcript: string, focus = ''): string {
     '- important facts, numbers and findings',
     '- decisions made, and what still remains to do',
     ...(focus.trim() ? [`The user asked to keep this in particular: ${focus.trim()}`] : []),
+    ...(keepsLatest ? ['The latest steps are left out of this history: the agent keeps them in full, after your summary.'] : []),
     'Be specific (file names, figures) and concise: at most 400 words. Write only the summary.',
     '',
     '<history>',

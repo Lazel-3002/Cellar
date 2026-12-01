@@ -18,7 +18,7 @@ import type {
 import { DEFAULT_INFERENCE_PARAMS, type ModelEntry, type ModelRef } from '@shared/types/models';
 import { fromVoiceTurn, isVoiceTurn, voiceSection } from '@shared/voice-anywhere';
 import { statsScale, summaryTokens, contextAfterCompaction, contextUsedTokens, latestScale, measuredTokens, pendingTokens, thinkingShare } from '@shared/context-usage';
-import { compactionResume, orphanSummary, thinkingStart, transcriptForSummary, withContextSummary } from '../agent/history';
+import { compactedText, compactionResume, fileActivity, orphanSummary, thinkingStart, transcriptForSummary, withContextSummary } from '../agent/history';
 import { COMPACTION_SYSTEM, compactionRequest } from '../agent/prompt';
 import { TaskRunner } from '../agent/runner';
 import { prepareCodeSession } from '../code/session';
@@ -510,8 +510,10 @@ class ChatOrchestrator {
       fixed = info ? info.systemPrompt.tokens + info.skills.tokens + info.projectContext.tokens + (tools ? info.tools.tokens : 0) : 0;
     }
     const tokensBefore = Math.round(currentTokens ?? contextUsedTokens(branch) ?? fixed + estimateTokens(transcript));
-    const tokensAfter = Math.min(tokensBefore, Math.round((fixed + summaryTokens(summary)) * scale));
-    parts.push({ type: 'compaction', round, summary, compactedRounds: round, wholeTurn: true, tokensBefore, tokensAfter });
+    const files = fileActivity(branch, Infinity, contextLength < 16_000 ? 15 : 30);
+    const note = { type: 'compaction' as const, round, summary, compactedRounds: round, wholeTurn: true, ...(files ? { files } : {}) };
+    const tokensAfter = Math.min(tokensBefore, Math.round((fixed + summaryTokens(compactedText(note))) * scale));
+    parts.push({ ...note, tokensBefore, tokensAfter });
     store.updateMessage(last.id, { parts });
     this.notify(conversationId);
     return { tokensBefore, tokensAfter };
@@ -657,7 +659,7 @@ class ChatOrchestrator {
     for (const m of history) {
       if (m.role === 'user') {
         const body = await withAttachments(m.content, m.attachments, entry.capabilities.vision);
-        if (compaction && m.id === summaryHost) body.content = withContextSummary(compaction.part.summary, body.content);
+        if (compaction && m.id === summaryHost) body.content = withContextSummary(compactedText(compaction.part), body.content);
         out.push({ role: 'user', ...body });
       } else out.push({ role: 'assistant', content: m.content, ...(m.reasoning && branch.indexOf(m) >= thinkingFrom ? { reasoning: m.reasoning } : {}) });
     }
@@ -1087,7 +1089,7 @@ class ChatOrchestrator {
       } catch { /* deleted */ }
     }
 
-    let messagesTokens = compaction ? summaryTokens(compaction.part.summary) : 0;
+    let messagesTokens = compaction ? summaryTokens(compactedText(compaction.part)) : 0;
     for (const m of live) {
       messagesTokens += estimateTokens(m.content);
       for (const a of m.attachments ?? []) messagesTokens += a.tokens ?? 0;

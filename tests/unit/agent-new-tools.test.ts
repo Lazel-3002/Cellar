@@ -6,7 +6,7 @@ import type { TaskState } from '../../src/shared/types/agent';
 import type { AppSettings } from '../../src/shared/types/settings';
 import { codeToolsFor, findTool, toolsFor, type ToolContext } from '../../src/main/agent/tools';
 import { askUserTool } from '../../src/main/agent/tools/ask';
-import { deleteFileTool, moveFileTool, multiEditTool, viewImageTool } from '../../src/main/agent/tools/files';
+import { deleteFileTool, editFileTool, moveFileTool, multiEditTool, viewImageTool } from '../../src/main/agent/tools/files';
 import { Workspace } from '../../src/main/agent/workspace';
 
 let root: string;
@@ -62,6 +62,29 @@ describe('multi_edit', () => {
     await writeFile(join(root, 'c.txt'), 'x y');
     const args = multiEditTool.input.parse({ path: 'c.txt', edits: [{ old_string: 'x', new_string: 'X' }] });
     expect(await multiEditTool.approval!(args, await context())).toMatchObject({ kind: 'edit', path: 'c.txt', exists: true });
+  });
+});
+
+describe('editing files as they are on disk', () => {
+  it('keeps the byte-order mark and CRLF line endings', async () => {
+    await writeFile(join(root, 'bom.ps1'), '\uFEFF$a = 1\r\n$b = 2\r\n');
+    const ctx = await context();
+    await editFileTool.run({ path: 'bom.ps1', old_string: '$b = 2', new_string: '$b = 3\n$c = 4' }, ctx);
+    expect(await readFile(join(root, 'bom.ps1'), 'utf8')).toBe('\uFEFF$a = 1\r\n$b = 3\r\n$c = 4\r\n');
+    await multiEditTool.run({ path: 'bom.ps1', edits: [{ old_string: '$a = 1', new_string: '$a = 0' }] }, ctx);
+    expect(await readFile(join(root, 'bom.ps1'), 'utf8')).toBe('\uFEFF$a = 0\r\n$b = 3\r\n$c = 4\r\n');
+  });
+
+  it('shows what a near match will really change, and tells the model', async () => {
+    await writeFile(join(root, 'near.py'), 'class A:\n    def f():\n        return 1  \n');
+    const ctx = await context();
+    const args = { path: 'near.py', old_string: 'return 1', new_string: 'return 2' };
+    // A single line without its indentation is an exact piece of the file already.
+    expect(await editFileTool.run(args, ctx)).toBe('Edited near.py (1 replacement).');
+    const loose = { path: 'near.py', old_string: 'def f():\n    return 2', new_string: 'def f():\n    return 3' };
+    expect(await editFileTool.approval!(loose, ctx)).toMatchObject({ diff: { oldText: '    def f():\n        return 2  ', newText: '    def f():\n        return 3' } });
+    expect(await editFileTool.run(loose, ctx)).toContain('found by ignoring indentation');
+    expect(await readFile(join(root, 'near.py'), 'utf8')).toBe('class A:\n    def f():\n        return 3\n');
   });
 });
 

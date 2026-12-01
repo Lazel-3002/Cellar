@@ -153,6 +153,13 @@ export interface CompactionPart {
   round: number;
   summary: string;
   compactedRounds: number;
+  /**
+   * First round of this reply the summary does not cover: it and the later ones are still sent word
+   * for word. Left out, nothing before `round` is sent.
+   */
+  tailFrom?: number;
+  /** The files the summarized work read and changed, listed from the tool calls themselves. Sent with the summary. */
+  files?: string;
   /** Set by /compact: the summary covers this whole turn and everything before it, and goes in front of the next request. */
   wholeTurn?: boolean;
   /** Size of the request before and after the summary replaced the earlier work, in tokens (about, from the server's own counts). */
