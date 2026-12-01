@@ -70,8 +70,8 @@
     "semantic_hash": ""
   },
   "src/main/chat/orchestrator.ts": {
-    "mtime": 1795819040.293681,
-    "ast_hash": "9cf33209ec80731f1bacf0097c9fc827",
+    "mtime": 1796140783.3353448,
+    "ast_hash": "349e7a7aa27544d4c540f1e735e82d63",
     "semantic_hash": ""
   },
   "src/main/chat/prompts.ts": {
@@ -610,8 +610,8 @@
     "semantic_hash": ""
   },
   "src/main/agent/history.ts": {
-    "mtime": 1795816004.2513058,
-    "ast_hash": "97741bd600e1ce8a3c714912f4a0c76b",
+    "mtime": 1796140783.3332746,
+    "ast_hash": "b60edf7f3698b289db5c8269f0a2420d",
     "semantic_hash": ""
   },
   "src/main/agent/html.ts": {
@@ -620,13 +620,13 @@
     "semantic_hash": ""
   },
   "src/main/agent/prompt.ts": {
-    "mtime": 1795220310.15006,
-    "ast_hash": "37e827915a525c76861a654073a109aa",
+    "mtime": 1796140783.334275,
+    "ast_hash": "a9d1738df11cfeed7897be6a7ff9888c",
     "semantic_hash": ""
   },
   "src/main/agent/runner.ts": {
-    "mtime": 1795850866.6468785,
-    "ast_hash": "2d5665da878f233debf701d4548ab3e8",
+    "mtime": 1796140783.3353448,
+    "ast_hash": "42fd150c7f3723b3b1428efe1d54709a",
     "semantic_hash": ""
   },
   "src/main/agent/text-protocol.ts": {
@@ -640,8 +640,8 @@
     "semantic_hash": ""
   },
   "src/main/agent/tools/files.ts": {
-    "mtime": 1795215263.5844235,
-    "ast_hash": "fd77c1219aea58820a5c319b300e30e7",
+    "mtime": 1796140745.9533467,
+    "ast_hash": "8fd87e9b9ae392ea1919056b01614762",
     "semantic_hash": ""
   },
   "src/main/agent/tools/index.ts": {
@@ -695,18 +695,18 @@
     "semantic_hash": ""
   },
   "src/shared/types/agent.ts": {
-    "mtime": 1795619184.2990174,
-    "ast_hash": "774d27c474b170185be56893ce7a80f6",
+    "mtime": 1796140783.3332746,
+    "ast_hash": "1853e9818cb73e0b40086cb644f7e6be",
     "semantic_hash": ""
   },
   "tests/unit/agent-core.test.ts": {
-    "mtime": 1795816075.062455,
-    "ast_hash": "18047acd693bd3e2f805e8ba0841bfa0",
+    "mtime": 1796140872.9837797,
+    "ast_hash": "3f9bcbf858b032769841f3e955459d53",
     "semantic_hash": ""
   },
   "tests/unit/agent-runner.test.ts": {
-    "mtime": 1795850828.5201356,
-    "ast_hash": "95781a865025f16f21d8d127d34a20e1",
+    "mtime": 1796140899.631858,
+    "ast_hash": "f3e2f8f25e686dfe9573415b77af7e5b",
     "semantic_hash": ""
   },
   "tests/unit/agent-tools.test.ts": {
@@ -2335,8 +2335,8 @@
     "semantic_hash": ""
   },
   "tests/unit/agent-new-tools.test.ts": {
-    "mtime": 1795216641.0638874,
-    "ast_hash": "a7752271df2daace3c16fc5615ff378a",
+    "mtime": 1796140899.630861,
+    "ast_hash": "69a58df265be5e2e480ee1b355c90b69",
     "semantic_hash": ""
   },
   "tests/unit/partial-json.test.ts": {
@@ -2432,6 +2432,16 @@
   "tests/unit/thinking.test.ts": {
     "mtime": 1795828633.1620333,
     "ast_hash": "bbb71ab4e671d329e0c8a7420eb83dd1",
+    "semantic_hash": ""
+  },
+  "src/main/agent/tools/edit-match.ts": {
+    "mtime": 1796141314.329393,
+    "ast_hash": "ba016eea99c49c490624820f876f67ef",
+    "semantic_hash": ""
+  },
+  "tests/unit/edit-match.test.ts": {
+    "mtime": 1796141314.329393,
+    "ast_hash": "b5f9a867b8e7ab11995180295be09aa6",
     "semantic_hash": ""
   }
 }
