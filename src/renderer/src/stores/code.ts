@@ -34,6 +34,9 @@ interface CodeUiState {
   /** New-session screen. */
   repo: string | null;
   baseBranch: string | null;
+  /** Name for the folder a session without a repository gets; empty means a dated one. */
+  folderName: string;
+  setFolderName: (name: string) => void;
   setPaneOpen: (open: boolean) => void;
   setPaneWidth: (width: number) => void;
   setPane: (pane: CodePane) => void;
@@ -63,6 +66,8 @@ export const useCodeUi = create<CodeUiState>()(
       previewRequest: null,
       repo: null,
       baseBranch: null,
+      folderName: '',
+      setFolderName: (folderName) => set({ folderName }),
       setPaneOpen: (paneOpen) => set({ paneOpen }),
       setPaneWidth: (paneWidth) => set({ paneWidth: Math.max(360, Math.min(1400, Math.round(paneWidth))) }),
       setPane: (pane) => set({ pane, paneOpen: true }),

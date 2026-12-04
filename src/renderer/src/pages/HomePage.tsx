@@ -4,6 +4,7 @@ import { ChevronDown, Code, Coffee, FolderClosed, FolderOpen, FolderPlus, Ghost,
 import { coworkGuidance } from '@shared/model-guidance';
 import { CellarMark } from '@/components/brand/Logo';
 import { Composer } from '@/components/composer/Composer';
+import { NewFolderName } from '@/components/task/FolderName';
 import { Button } from '@/components/ui/button';
 import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuSub, MenuTrigger } from '@/components/ui/menu';
 import { isChatCapable, useSelectedModel } from '@/lib/hooks';
@@ -77,7 +78,7 @@ function Chip({ icon, label, title, onClear }: { icon: React.ReactNode; label: s
 }
 
 function CoworkExtras() {
-  const { coworkFolder, coworkSkipped, coworkProjectId, setCoworkFolder, setCoworkSkipped, setCoworkProject, setPendingPrompt } = useUi();
+  const { coworkFolder, coworkSkipped, coworkFolderName, coworkProjectId, setCoworkFolder, setCoworkFolderName, setCoworkSkipped, setCoworkProject, setPendingPrompt } = useUi();
   const { data: settings } = useSettings();
   const { data: projects = [] } = useProjects();
   const { model } = useSelectedModel();
@@ -136,6 +137,7 @@ function CoworkExtras() {
             </button>
           </>
         )}
+        {!coworkFolder && <NewFolderName value={coworkFolderName} onChange={setCoworkFolderName} />}
         {project && <Chip icon={<Sparkles />} label={project.name} title="Project instructions and knowledge are shared with the task" onClear={() => setCoworkProject(null)} />}
       </div>
 

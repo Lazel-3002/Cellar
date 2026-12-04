@@ -77,6 +77,8 @@ export interface LoadConfig {
   batchSize: number | null;
   ubatchSize: number | null;
   loadMode: LoadMode;
+  /** Keep a model's large n-gram table in RAM (`--lazy-mode off`) instead of reading its rows from disk as needed. */
+  keepNgramTableInRam: boolean;
   kvOffload: boolean;
   parallel: number | null;
   ropeScaling: 'default' | 'none' | 'linear' | 'yarn';
@@ -127,6 +129,7 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   batchSize: null,
   ubatchSize: null,
   loadMode: 'mmap',
+  keepNgramTableInRam: false,
   kvOffload: true,
   parallel: 1,
   ropeScaling: 'default',
@@ -242,8 +245,13 @@ export interface GgufSummary {
     outputLayer: number;
     perLayer: number[];
     expertsPerLayer: number[];
+    /** `per_layer_token_embd.weight`, part of nonLayer: Qwen4's n-gram table, Gemma 3n's per-layer embeddings. */
+    perLayerEmbd?: number;
   };
 }
+
+/** llama.cpp's `--lazy-mode auto` (its default) leaves a table larger than this on disk, whatever the load mode. */
+export const LAZY_TENSOR_MIN_BYTES = 4 * 1024 ** 3;
 
 export type FitLevel = 'full' | 'partial' | 'too-large' | 'unknown';
 
@@ -258,6 +266,8 @@ export interface MemoryEstimate {
   mmprojBytes: number;
   gpuBytes: number;
   cpuBytes: number;
+  /** Weights read from disk as needed (a large n-gram table): in neither gpuBytes nor cpuBytes. */
+  diskBytes: number;
   vramBudgetBytes: number;
   ramBudgetBytes: number;
 }

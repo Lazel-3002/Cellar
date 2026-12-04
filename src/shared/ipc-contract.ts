@@ -1,6 +1,7 @@
 import type { ApprovalAction, ApprovalDecision, ConversationKind, PermissionMode, TaskNotice } from './types/agent';
 import type { KvCacheSummary } from './types/kvcache';
 import type {
+  FolderRename,
   ChangeSet,
   CodeMode,
   CommitResult,
@@ -227,6 +228,8 @@ export interface IpcInvokeMap {
 
   'tasks:approve': Handler<[messageId: string, toolCallId: string, decision: ApprovalDecision], void>;
   'tasks:setPermissionMode': Handler<[conversationId: string, mode: PermissionMode], void>;
+  /** Rename the folder Cellar made for a Cowork task or Code session. */
+  'tasks:renameFolder': Handler<[conversationId: string, name: string], FolderRename>;
   'tasks:toolResult': Handler<[messageId: string, toolCallId: string], string>;
   'tasks:openFile': Handler<[conversationId: string, path: string], void>;
   'tasks:revealFile': Handler<[conversationId: string, path: string], void>;
@@ -722,6 +725,7 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'chat:contextInfo': true,
   'tasks:approve': true,
   'tasks:setPermissionMode': true,
+  'tasks:renameFolder': true,
   'tasks:toolResult': true,
   'tasks:openFile': true,
   'tasks:revealFile': true,

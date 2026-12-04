@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { ArrowDown, ChevronDown, FolderClosed, Map as MapIcon, PanelRightClose, PanelRightOpen, Pencil, Star, Trash } from 'lucide-react';
+import { ArrowDown, ChevronDown, FolderClosed, FolderPen, Map as MapIcon, PanelRightClose, PanelRightOpen, Pencil, Star, Trash } from 'lucide-react';
 import { toast } from 'sonner';
 import { branchPath } from '@shared/message-tree';
 import type { TaskState, TaskStatus } from '@shared/types/agent';
 import type { Conversation } from '@shared/types/chat';
 import { ExportMenu } from '@/components/chat/ExportMenu';
 import { Composer } from '@/components/composer/Composer';
+import { RenameFolderDialog } from '@/components/task/FolderName';
 import { TaskSidePanel } from '@/components/task/TaskSidePanel';
 import { AgentTurn, UserTurn } from '@/components/task/Transcript';
 import { Button, IconButton } from '@/components/ui/button';
@@ -31,11 +32,12 @@ const STATUS: Record<TaskStatus, { label: string; tone: 'brand' | 'warning' | 's
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function TaskHeader({ conversation, status, panelOpen, onTogglePanel }: { conversation: Conversation; status: TaskStatus; panelOpen: boolean; onTogglePanel: () => void }) {
+function TaskHeader({ conversation, task, status, panelOpen, onTogglePanel }: { conversation: Conversation; task: TaskState; status: TaskStatus; panelOpen: boolean; onTogglePanel: () => void }) {
   const navigate = useNavigate();
   const { data: projects = [] } = useProjects();
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(conversation.title);
+  const [renamingFolder, setRenamingFolder] = useState(false);
   const project = projects.find((p) => p.id === conversation.projectId);
   useEffect(() => setTitle(conversation.title), [conversation.title]);
   const commit = () => {
@@ -79,6 +81,11 @@ function TaskHeader({ conversation, status, panelOpen, onTogglePanel }: { conver
             <MenuItem icon={<Pencil />} onSelect={() => setRenaming(true)}>
               Rename
             </MenuItem>
+            {task.folder === null && (
+              <MenuItem icon={<FolderPen />} disabled={status === 'running' || status === 'waiting'} onSelect={() => setRenamingFolder(true)}>
+                Rename folder…
+              </MenuItem>
+            )}
             <MenuSub label="Add to project" icon={<FolderClosed />}>
               {projects.length === 0 && <MenuLabel>No projects yet</MenuLabel>}
               {projects.map((p) => (
@@ -106,6 +113,7 @@ function TaskHeader({ conversation, status, panelOpen, onTogglePanel }: { conver
         {badge.label}
       </Badge>
       <div className="flex-1" />
+      {renamingFolder && <RenameFolderDialog conversationId={conversation.id} name={task.workDir.split(/[\\/]/).pop() ?? ''} onClose={() => setRenamingFolder(false)} />}
       <IconButton label={panelOpen ? 'Hide task details' : 'Show task details'} onClick={onTogglePanel} className="mr-2">
         {panelOpen ? <PanelRightClose className="size-[17px]" strokeWidth={1.75} /> : <PanelRightOpen className="size-[17px]" strokeWidth={1.75} />}
       </IconButton>
@@ -203,7 +211,7 @@ export function TaskPage() {
 
   return (
     <div className="flex h-full min-w-0">
-      {slot && createPortal(<TaskHeader conversation={data.conversation} status={status} panelOpen={taskPanelOpen} onTogglePanel={() => setTaskPanelOpen(!taskPanelOpen)} />, slot)}
+      {slot && createPortal(<TaskHeader conversation={data.conversation} task={task} status={status} panelOpen={taskPanelOpen} onTogglePanel={() => setTaskPanelOpen(!taskPanelOpen)} />, slot)}
       <div className="flex h-full min-w-0 flex-1 flex-col">
         <div
           ref={scroller}

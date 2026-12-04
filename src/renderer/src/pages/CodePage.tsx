@@ -17,6 +17,7 @@ import {
   FlaskConical,
   FolderGit2,
   FolderOpen,
+  FolderPen,
   FolderPlus,
   FolderTree,
   GitBranch,
@@ -47,6 +48,7 @@ import { PreviewPane } from '@/components/code/PreviewPane';
 import { SideChat } from '@/components/code/SideChat';
 import { TerminalPane } from '@/components/code/TerminalPane';
 import { Composer } from '@/components/composer/Composer';
+import { NewFolderName, RenameFolderDialog } from '@/components/task/FolderName';
 import { OpenFileContext } from '@/components/task/ToolStep';
 import { AgentTurn, UserTurn } from '@/components/task/Transcript';
 import { Button, IconButton } from '@/components/ui/button';
@@ -130,7 +132,7 @@ function RepoPicker({ repo, onChange }: { repo: string | null; onChange: (repo: 
 
 export function CodeHomePage() {
   const navigate = useNavigate();
-  const { repo, setRepo, baseBranch, setBaseBranch } = useCodeUi();
+  const { repo, setRepo, baseBranch, setBaseBranch, folderName: newName, setFolderName } = useCodeUi();
   const { data: settings } = useSettings();
   const setPendingPrompt = useUi((s) => s.setPendingPrompt);
   const setIncognito = useUi((s) => s.setIncognito);
@@ -143,7 +145,7 @@ export function CodeHomePage() {
   const worktree = isGit && (worktreeChoice ?? settings?.codeUseWorktrees ?? true);
   const branch = baseBranch && info.data?.branches.includes(baseBranch) ? baseBranch : info.data?.branch;
   // No folder picked starts in a new one. A picked folder that is still loading (or gone) blocks sending instead.
-  const codeStart = !repo ? { folder: null, worktree: false } : info.data ? { folder: info.data.path, worktree, baseBranch: worktree ? branch : undefined } : null;
+  const codeStart = !repo ? { folder: null, folderName: newName.trim() || undefined, worktree: false } : info.data ? { folder: info.data.path, worktree, baseBranch: worktree ? branch : undefined } : null;
 
   const onCommand = async (name: string) => {
     if (name === '/init') {
@@ -174,6 +176,7 @@ export function CodeHomePage() {
               setWorktreeChoice(null);
             }}
           />
+          {!repo && <NewFolderName value={newName} onChange={setFolderName} />}
           {isGit && (
             <Menu>
               <MenuTrigger asChild>
@@ -208,7 +211,7 @@ export function CodeHomePage() {
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> {errorText(info.error)}
             </span>
           ) : !repo ? (
-            <span data-testid="code-new-folder-hint">No folder needed: when you send, Cellar creates a new, empty one named with the date in ~/.cellar/code/sessions. To work on existing code, choose a repository.</span>
+            <span data-testid="code-new-folder-hint">No folder needed: when you send, Cellar creates a new, empty one in ~/.cellar/code/sessions, with your name or else the date. To work on existing code, choose a repository.</span>
           ) : info.data ? (
             <>
               {!info.data.isGit
@@ -267,8 +270,10 @@ function SessionHeader({ conversation, task, status }: { conversation: Conversat
   const { view, setView, sideChatOpen, setSideChatOpen, paneOpen, setPaneOpen } = useCodeUi();
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [renamingFolder, setRenamingFolder] = useState(false);
   const [title, setTitle] = useState(conversation.title);
   const code = task.code!;
+  const ownFolder = task.folder === null && !code.isGit;
   useEffect(() => setTitle(conversation.title), [conversation.title]);
   const commit = () => {
     setRenaming(false);
@@ -280,7 +285,13 @@ function SessionHeader({ conversation, task, status }: { conversation: Conversat
     <div className="flex min-w-0 flex-1 items-center gap-2 pl-4">
       <span className="no-drag flex shrink-0 items-center gap-1.5 text-[13.5px] text-muted-foreground" title={code.repoRoot}>
         <FolderGit2 className="size-3.5" />
-        {code.repoName}
+        {ownFolder ? (
+          <button data-testid="rename-folder" className="hover:text-foreground" title="Rename folder" onClick={() => setRenamingFolder(true)}>
+            {code.repoName}
+          </button>
+        ) : (
+          code.repoName
+        )}
         <span className="text-faint">/</span>
       </span>
       {renaming ? (
@@ -313,6 +324,11 @@ function SessionHeader({ conversation, task, status }: { conversation: Conversat
             <MenuItem icon={<FolderOpen />} onSelect={() => void invoke('tasks:openFile', conversation.id, '.').catch((err) => toast.error(errorText(err)))}>
               Open working folder
             </MenuItem>
+            {ownFolder && (
+              <MenuItem icon={<FolderPen />} disabled={status === 'running' || status === 'waiting'} onSelect={() => setRenamingFolder(true)}>
+                Rename folder…
+              </MenuItem>
+            )}
             {code.branch && (
               <MenuItem icon={<Copy />} onSelect={() => void copyText(code.branch!).then(() => toast.success('Branch name copied'))}>
                 Copy branch name
@@ -363,6 +379,7 @@ function SessionHeader({ conversation, task, status }: { conversation: Conversat
         {paneOpen ? <PanelRightClose className="size-[17px]" strokeWidth={1.75} /> : <PanelRightOpen className="size-[17px]" strokeWidth={1.75} />}
       </IconButton>
       {deleting && <DeleteSessionDialog conversationId={conversation.id} title={conversation.title} onClose={() => setDeleting(false)} redirect />}
+      {renamingFolder && <RenameFolderDialog conversationId={conversation.id} name={code.repoName} onClose={() => setRenamingFolder(false)} />}
     </div>
   );
 }

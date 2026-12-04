@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, CircleCheck, Circle, CircleDot, Copy, Download, ExternalLink, FolderOpen, Globe, Search, Undo2 } from 'lucide-react';
+import { ChevronDown, CircleCheck, Circle, CircleDot, Copy, Download, ExternalLink, FolderOpen, FolderPen, Globe, Search, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { TaskState } from '@shared/types/agent';
 import { Button } from '@/components/ui/button';
@@ -8,6 +8,7 @@ import { Badge, Spinner, Tip } from '@/components/ui/misc';
 import { invoke, onEvent } from '@/lib/ipc';
 import { fileIcon, hostOf } from '@/lib/tasks';
 import { cn, copyText, formatBytes } from '@/lib/utils';
+import { RenameFolderDialog } from './FolderName';
 import { DiffView } from './ToolStep';
 
 function Section({ title, count, children }: { title: string; count?: string; children: ReactNode }) {
@@ -150,6 +151,7 @@ function ChangeDiff({ conversationId, path }: { conversationId: string; path: st
 }
 
 export function TaskSidePanel({ conversationId, task, running }: { conversationId: string; task: TaskState; running: boolean }) {
+  const [renamingFolder, setRenamingFolder] = useState(false);
   const done = task.todos.filter((t) => t.status === 'completed').length;
   const files = [...task.files].sort((a, b) => b.updatedAt - a.updatedAt);
   const sources = task.sources.filter((s) => s.kind === 'fetch').concat(task.sources.filter((s) => s.kind === 'search' && !task.sources.some((f) => f.kind === 'fetch' && f.url === s.url)));
@@ -191,7 +193,15 @@ export function TaskSidePanel({ conversationId, task, running }: { conversationI
             </span>
             <ExternalLink className="size-3.5 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100" />
           </button>
-          {!task.folder && <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">No folder was chosen, so Cellar made this one for the files the task creates.</p>}
+          {!task.folder && (
+            <>
+              <p className="mt-2 text-[12px] leading-relaxed text-muted-foreground">No folder was chosen, so Cellar made this one for the files the task creates.</p>
+              <button data-testid="rename-folder" className="mt-1.5 flex items-center gap-1.5 text-[12.5px] text-fg-2 hover:text-foreground disabled:opacity-40" disabled={running} onClick={() => setRenamingFolder(true)}>
+                <FolderPen className="size-3.5" /> Rename folder
+              </button>
+              {renamingFolder && <RenameFolderDialog conversationId={conversationId} name={task.workDir.split(/[\\/]/).pop() ?? ''} onClose={() => setRenamingFolder(false)} />}
+            </>
+          )}
         </Section>
   
         <Section title="Files" count={files.length ? String(files.length) : undefined}>

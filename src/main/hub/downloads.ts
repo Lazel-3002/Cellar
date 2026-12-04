@@ -1,8 +1,7 @@
-import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DownloadFileState, DownloadJob, DownloadStatus, StartDownloadInput } from '@shared/types/hub';
 import { all, run } from '../db/client';
-import { downloadFile } from '../lib/download';
+import { downloadFile, removePartial } from '../lib/download';
 import { bus } from '../lib/events';
 import { logger } from '../lib/log';
 import { errorMessage, newId, safeJsonParse, sleep, throttle } from '../lib/util';
@@ -32,6 +31,9 @@ interface Row {
 }
 
 const ACTIVE: DownloadStatus[] = ['queued', 'downloading', 'verifying'];
+
+/** Connections per file, so that one slow route to the Hugging Face CDN cannot hold up a model. */
+const CONNECTIONS = 8;
 
 class DownloadManager {
   private jobs = new Map<string, DownloadJob>();
@@ -161,8 +163,9 @@ class DownloadManager {
     this.persist(job);
     this.emit();
     if (wasActive && job.target === 'cellar' && job.destDir) {
-      await sleep(300);
-      for (const f of job.files) if (!f.done) await rm(join(job.destDir, `${f.path}.part`), { force: true });
+      // The part files must be closed, and their state saved, before they can be removed.
+      while (this.running.has(id)) await sleep(50);
+      for (const f of job.files) if (!f.done) await removePartial(join(job.destDir, f.path));
     }
   }
 
@@ -253,6 +256,14 @@ class DownloadManager {
         signal,
         expectedSha256: file.sha256,
         expectedSize: file.sizeBytes || undefined,
+        connections: CONNECTIONS,
+        onVerify: () => {
+          if (signal.aborted) return;
+          job.status = 'verifying';
+          job.speedBps = 0;
+          this.speedSamples.delete(job.id);
+          this.emit();
+        },
         onProgress: (received) => {
           file.receivedBytes = received;
           job.receivedBytes = doneBytes();
@@ -260,6 +271,7 @@ class DownloadManager {
           checkpoint();
         },
       });
+      if (job.status === 'verifying') job.status = 'downloading';
       file.done = true;
       file.receivedBytes = file.sizeBytes;
       job.receivedBytes = doneBytes();

@@ -137,6 +137,8 @@ describe('buildServerArgs', () => {
   it('leaves --fit room for the MTP draft context it cannot see', () => {
     expect(flag(buildServerArgs({ ...launch, mtp: true }, DEFAULT_LOAD_CONFIG), '--fit-target')).toBe('1536');
     expect(flag(buildServerArgs({ ...launch, mtp: true }, { ...DEFAULT_LOAD_CONFIG, fitTargetMiB: 2048 }), '--fit-target')).toBe('2560');
+    expect(buildServerArgs(launch, DEFAULT_LOAD_CONFIG)).not.toContain('--lazy-mode');
+    expect(flag(buildServerArgs(launch, { ...DEFAULT_LOAD_CONFIG, keepNgramTableInRam: true }), '--lazy-mode')).toBe('off');
     // The draft context grows with the context: 3 KiB more per token past 32K.
     expect(flag(buildServerArgs({ ...launch, mtp: true }, { ...DEFAULT_LOAD_CONFIG, contextLength: 131072 }), '--fit-target')).toBe('1824');
     expect(flag(buildServerArgs({ ...launch, mtp: true }, { ...DEFAULT_LOAD_CONFIG, contextLength: 262144 }), '--fit-target')).toBe('2208');

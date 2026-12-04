@@ -16,12 +16,12 @@ Source of truth for milestone goals. The original Milestone 1 plan is at
 | **M8.1 Undo, git and memory** | Undo for Cowork file changes; push, pull requests and merge-conflict resolution in Code; `/update-memory` | ✅ Done 2026-09-17 |
 | **M8.2 Playground** | Two models answering the same prompt side by side, one after the other, with per-model follow-ups | ✅ Done 2026-09-18 |
 | **M9 Study** | A PDF (textbook, worksheet) beside a tutor: pick what the model reads, write and draw on the pages, the tutor checks, marks and fills in answers | ✅ Done 2026-09-23 (v8.0.0) |
-| **M10 Computer use** | The model sees the Windows desktop and works the mouse and keyboard in the user's own apps, with numbered controls for small models, an on-screen bar, and approvals for anything that sends, buys or deletes | ✅ Built 2026-09-23 (not released yet) |
-| **M11 Image** | Generate and edit pictures locally with Qwen Image 2.1: references on the left, a canvas you can mark up in the middle, settings on the right; Design, Chat and Cowork can make and edit images too | ✅ Built 2026-09-25 (not released yet) |
-| **M12 Benchmark** | Measure the models on this computer: reasoning, tool use, long agent tasks, making things, finding bugs in Cellar's own code, following instructions, and speed; a leaderboard, run details with every transcript, and a local judge model for open-ended work | 📝 Planned 2026-09-25 |
-| **M13 Voice anywhere** | Talk into any app, VoiceOS-style but local: hold Ctrl+Win to dictate (cleaned up, pasted at the cursor), Alt+Win to ask about the screen or what the mouse is on (or rewrite the selection), Ctrl+Alt+Win to have it done with computer use; a bar at the bottom of the screen, your own instructions, local history | ✅ Built 2026-10-11 (not released yet) |
-| **M14 Local API server** | Other apps on this computer see Cellar's models as an Ollama (`:11434`) and an LM Studio (`:1234`), with OpenAI routes too | ✅ Built 2026-11-04 (not released yet) |
-| **M15 Train** | Optional, set up on request: LoRA fine-tuning of small models (up to ~8B) on this GPU from your own data or chats; adapters load on top of the GGUFs you already have, compared in Playground and Benchmark | ✅ Steps 1–4 built 2026-11-12 (not released yet) |
+| **M10 Computer use** | The model sees the Windows desktop and works the mouse and keyboard in the user's own apps, with numbered controls for small models, an on-screen bar, and approvals for anything that sends, buys or deletes | ✅ Built 2026-09-23 (released in 15.0.0) |
+| **M11 Image** | Generate and edit pictures locally with Qwen Image 2.1: references on the left, a canvas you can mark up in the middle, settings on the right; Design, Chat and Cowork can make and edit images too | ✅ Built 2026-09-25 (released in 15.0.0) |
+| **M12 Benchmark** | Measure the models on this computer: reasoning, tool use, long agent tasks, making things, finding bugs in Cellar's own code, following instructions, and speed; a leaderboard, run details with every transcript, and a local judge model for open-ended work | ✅ Built 2026-09-25 (released in 15.0.0) |
+| **M13 Voice anywhere** | Talk into any app, VoiceOS-style but local: hold Ctrl+Win to dictate (cleaned up, pasted at the cursor), Alt+Win to ask about the screen or what the mouse is on (or rewrite the selection), Ctrl+Alt+Win to have it done with computer use; a bar at the bottom of the screen, your own instructions, local history | ✅ Built 2026-10-11 (released in 15.0.0) |
+| **M14 Local API server** | Other apps on this computer see Cellar's models as an Ollama (`:11434`) and an LM Studio (`:1234`), with OpenAI routes too | ✅ Built 2026-11-04 (released in 15.0.0) |
+| **M15 Train** | Optional, set up on request: LoRA fine-tuning of small models (up to ~8B) on this GPU from your own data or chats; adapters load on top of the GGUFs you already have, compared in Playground and Benchmark | ✅ Steps 1–4 built 2026-11-12 (released in 15.0.0) |
 
 Product goal throughout: behave almost 1:1 like Claude Desktop (Chat / Cowork / Code), but every model runs locally — built-in llama.cpp, Ollama, LM Studio, Unsloth Studio, or any OpenAI-compatible server — with LM Studio-grade control over how models load. Cellar keeps its own logo; no Anthropic branding.
 
@@ -64,7 +64,7 @@ Cowork mode on the home screen starts a task: pick a folder (or a project's inst
 - **Background work:** tasks keep running while you switch pages; a toast (in-app) or a desktop notification (window in the background) says when a task finishes, fails or needs approval, and opens it on click.
 - **Model guidance:** in Cowork, tool-capable models are listed first and others are dimmed; the home screen warns about models without native tool calling, under ~3B parameters, or with less than 8K context.
 - **Settings → Cowork:** default permissions, step limit, notifications, web access on/off, DuckDuckGo or SearXNG (+ URL), recent folders.
-- **Data:** migration 2 adds `conversations.kind`, `conversations.task` (JSON task state) and `messages.parts`. Scratch task folders live in `~/.cellar/tasks/<date>-<id>/`.
+- **Data:** migration 2 adds `conversations.kind`, `conversations.task` (JSON task state) and `messages.parts`. Scratch task folders live in `~/.cellar/tasks/<date>-<id>/` (since 2026-12-01 the user can name them).
 
 Tests: 92 unit tests (42 new: path containment incl. a real junction escape, globs, text protocol, HTML/search parsing, SSE tool-call assembly, Ollama mapping, history rebuild and compaction, every tool on a temp folder, document round-trips, PowerShell encoding/timeout, and the full agent loop with a scripted model) and 11 Playwright tests (2 new: approval flow writing into a real folder; background task with toast). Real-model runs through the UI with `scripts/cowork-smoke.mjs`:
 - **Ollama qwen3.5:9b** — notes → `summary.md` + `action-items.xlsx` (53 s, 40 tok/s); web research → `fit-report.docx` with headings, lists and linked sources (46 s); plan mode produced a 4-step plan and changed nothing.
@@ -1331,7 +1331,7 @@ llama.cpp keeps a conversation's context (KV cache) only while its server runs, 
 ## Code: start without a folder — built 2026-11-28, not yet checked in the app
 
 - A new Code session no longer needs a repository. With none picked, sending the first message creates a new, empty
-  folder `~/.cellar/code/sessions/<date>-<conversation id, 8 chars>` and the session works there. A hint under the
+  folder `~/.cellar/code/sessions/<date>-<conversation id, 8 chars>` (or the typed name, see below) and the session works there. A hint under the
   composer says so. When a folder is already picked (it is remembered), *New folder for this session* in the folder
   menu clears it. A picked folder that is still loading or gone still blocks sending.
 - The folder is made only when the session starts. Cowork and Code share `createDatedFolder`
@@ -1344,6 +1344,19 @@ llama.cpp keeps a conversation's context (KV cache) only while its server runs, 
 - Unchanged: `use_module` `cellar-code` `run` still requires a folder.
 - **Tests**: `tests/unit/code-session.test.ts` (new folder, follow-up, nothing created on a refused send, parent git
   repository, existing folder not reused).
+
+## Naming and renaming those folders — built 2026-12-01
+
+- Cowork and Code home screens: an optional **Folder name** box while no folder is picked. Empty keeps the dated
+  name; a name already taken gets "-2", "-3"…; characters Windows refuses are replaced (`cleanFolderName`).
+- **Rename folder** later: in a Code session by clicking the folder name in the header or from the title menu; in a
+  Cowork task from the title menu or the Task folder section (`tasks:renameFolder`, `system/rename-folder.ts`).
+- Only folders Cellar made are offered, never a picked folder, a git session or one with git worktrees. Refused
+  while a reply is running or when the name is taken. The session's terminals, background commands and language
+  servers are closed first. Paths are updated in this and any other conversation using the folder, in recent
+  folders and in scheduled tasks. Older messages keep the old path.
+- **Tests**: `tests/unit/rename-folder.test.ts`, folder name tests in `code-session.test.ts`, and a Playwright test
+  that names and renames both kinds with a mock model (one with a terminal open).
 
 ## Thinking off for templates with both switches — built 2026-11-28, not yet checked in the app
 
@@ -1371,3 +1384,18 @@ llama.cpp keeps a conversation's context (KV cache) only while its server runs, 
 - Context size (2026-11-28, first agent run through it): Cellar sized the task to its 16K default, not the 64K the
   server runs with, and compacted in a loop while re-reading a 31 KB file. A Strata connection now reports its size
   as the loaded one. Other OpenAI-compatible servers are unchanged and still get the default.
+
+## Model downloads over several connections — built 2026-12-04, not yet used from the app
+
+Hugging Face downloads were crawling (2.1 MB/s) on a line that did 14.5 MB/s elsewhere. Speed varies a lot between
+connections to the CDN (0.07 to 15 MB/s among eight at once), and `downloadFile` used one per file.
+
+- `lib/download-parallel.ts`: Hub downloads to Cellar use 8 Range connections per file, 16 MB pieces, one `.part`.
+  A connection under a quarter of the average speed is reopened; when no pieces are left, an idle one takes half of
+  the largest unfinished piece.
+- Finished spans are kept in `<file>.part.json`. A `.part` without it (the old single-stream kind) is resumed as is.
+- SHA-256 is checked by reading the file back at the end (the job shows `verifying`).
+- Servers that ignore Range, small files and every other caller (runtimes, voice, image files) use one stream.
+- Tested against a local server (`tests/unit/download-parallel.test.ts`). Against Hugging Face only the range
+  replies, reuse of the redirected link, and that Electron opens 8 separate connections (72 MB in 6 s with a
+  single-stream download also running) were checked; no speed figure for the new code yet.

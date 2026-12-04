@@ -377,6 +377,19 @@ export function searchMessages(query: string, limit = 20): SearchHit[] {
   return hits.slice(0, limit);
 }
 
+/** Every saved conversation that has a task state (Cowork tasks, Code sessions and the other agent kinds). */
+export function listTaskStates(): Array<{ id: string; task: TaskState }> {
+  return all<{ id: string; task: string }>('SELECT id, task FROM conversations WHERE task IS NOT NULL').flatMap((row) => {
+    const task = safeJsonParse<TaskState | null>(row.task, null);
+    return task?.workDir ? [{ id: row.id, task }] : [];
+  });
+}
+
+/** Store a task state without moving the conversation up in the lists. */
+export function replaceTaskState(id: string, task: TaskState): void {
+  run('UPDATE conversations SET task = ? WHERE id = ?', JSON.stringify(task), id);
+}
+
 export function deleteConversations(ids: string[]): void {
   transaction(() => {
     for (const id of ids) {

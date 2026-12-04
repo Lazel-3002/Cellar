@@ -137,6 +137,8 @@ export function buildServerArgs(launch: ServerLaunch, cfg: LoadConfig): string[]
   // llama.cpp warns that CPU tensor overrides are slow with mmap; read weights fully instead.
   const loadMode = moeOffload && cfg.loadMode === 'mmap' ? 'none' : cfg.loadMode;
   if (loadMode !== 'mmap') args.push('--load-mode', loadMode);
+  // Only when asked: llama.cpp's own default is right otherwise, and older builds do not know the flag.
+  if (cfg.keepNgramTableInRam) args.push('--lazy-mode', 'off');
   if (!cfg.kvOffload) args.push('--no-kv-offload');
   if (cfg.parallel) args.push('-np', String(cfg.parallel));
   if (cfg.ropeScaling !== 'default') args.push('--rope-scaling', cfg.ropeScaling);

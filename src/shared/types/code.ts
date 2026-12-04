@@ -28,6 +28,8 @@ export interface CodeSessionInfo {
 export interface CodeStartOptions {
   /** Null when the user picked none: the session gets a new folder under ~/.cellar/code/sessions. */
   folder: string | null;
+  /** Name for the new folder; dated when left out. */
+  folderName?: string;
   mode: CodeMode;
   /** Code mode only: apply file edits without asking. */
   autoAcceptEdits: boolean;
@@ -194,3 +196,9 @@ export interface SideChatEvent {
 }
 
 export type TranscriptView = 'normal' | 'verbose' | 'summary';
+
+/** A task or session folder before and after the user renamed it. */
+export interface FolderRename {
+  from: string;
+  to: string;
+}

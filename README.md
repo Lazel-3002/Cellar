@@ -77,7 +77,7 @@ A Claude Desktop-style app for **local models**. Chat with models running on you
 - **Discover**:
   - Hugging Face search with publisher filters (unsloth, ggml-org, bartowski, …).
   - A quant table with Unsloth Dynamic labels and per-quant fit badges, read from remote GGUF headers.
-  - Downloads to Cellar (resumable, SHA-256 verified, projector included), to Ollama (`hf.co/…` pull) or to LM Studio.
+  - Downloads to Cellar (8 connections per file, resumable, SHA-256 verified, projector included), to Ollama (`hf.co/…` pull) or to LM Studio.
 - **Local API server** (off by default): shares Cellar's own models with other apps on this computer by answering as Ollama (11434) and LM Studio (1234), plus an OpenAI-compatible `/v1`.
 - **Connections**: Ollama (native API, `num_ctx`/`think`/keep-alive), LM Studio (REST v1 load/unload/download), Unsloth Studio (API key), custom OpenAI-compatible servers. API keys and the HF token are encrypted with Windows credentials (safeStorage).
 
@@ -104,7 +104,8 @@ On first launch:
 | Chats, projects, settings (SQLite) | `%APPDATA%\Cellar` (override with `CELLAR_USER_DATA`) |
 | Downloaded models | `~/.cellar/models/<publisher>/<repo>/` (configurable) |
 | llama.cpp runtimes | `~/.cellar/runtimes/llama.cpp/` (override the home with `CELLAR_HOME`) |
-| Files from Cowork tasks without a chosen folder | `~/.cellar/tasks/<date>-<id>/` |
+| Files from Cowork tasks without a chosen folder | `~/.cellar/tasks/<your name, or date-id>/` (rename it from the task) |
+| Files from Code sessions without a repository | `~/.cellar/code/sessions/<your name, or date-id>/` (rename it from the session) |
 | Code session worktrees | `~/.cellar/worktrees/<repo>-<id>/` (branches `cellar/…`) |
 | Your notes for every repository | `~/.cellar/CELLAR.md` |
 | Skills, plugins and slash commands | `~/.cellar/skills/`, `~/.cellar/plugins/`, `~/.cellar/commands/` |

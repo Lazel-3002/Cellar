@@ -43,7 +43,10 @@ function QuantRow({ repoId, quant, hasMmproj, recommended, fit, fitLoading }: { 
         {quant.files.length > 1 && <div className="text-[11px] text-muted-foreground">{quant.files.length} parts</div>}
       </td>
       <td className="px-3 py-2 text-fg-2 tabular-nums">{formatBytes(quant.sizeBytes)}</td>
-      <td className="px-3 py-2">{isLoading ? <Spinner className="size-3.5" /> : fit ? <FitBadge fit={fit.fit} estimate={fit.estimate} /> : null}</td>
+      <td className="px-3 py-2">
+        {isLoading ? <Spinner className="size-3.5" /> : fit ? <FitBadge fit={fit.fit} estimate={fit.estimate} /> : null}
+        {!!fit?.estimate?.diskBytes && <div className="mt-1 text-[11.5px] text-muted-foreground">{formatBytes(fit.estimate.diskBytes)} n-gram table on disk</div>}
+      </td>
       <td className="px-3 py-2 text-right">
         {job ? (
           <span className="text-[12px] text-muted-foreground tabular-nums">

@@ -41,6 +41,7 @@ import { updater } from '../services/updater';
 import { embeddingIndex } from '../rag/embeddings';
 import { detectHardware } from '../system/hardware';
 import { paths } from '../system/paths';
+import { renameTaskFolder } from '../system/rename-folder';
 import { applyTitleBarTheme } from '../window';
 import { registerDesignHandlers } from '../design/ipc';
 import { registerMathHandlers } from '../math/ipc';
@@ -57,6 +58,7 @@ const permissionMode = z.enum(['ask', 'auto-edits', 'plan']);
 
 const codeStartSchema = z.object({
   folder: z.string().min(1).max(4096).nullable(),
+  folderName: z.string().max(200).optional(),
   mode: z.enum(['ask', 'plan', 'code']),
   autoAcceptEdits: z.boolean(),
   worktree: z.boolean(),
@@ -71,7 +73,7 @@ const sendSchema = z.object({
   attachmentIds: z.array(z.string()).max(50),
   model: modelRef,
   thinking,
-  task: z.object({ folder: z.string().min(1).nullable(), permissionMode }).optional(),
+  task: z.object({ folder: z.string().min(1).nullable(), folderName: z.string().max(200).optional(), permissionMode }).optional(),
   code: codeStartSchema.optional(),
   design: z.object({ format: z.enum(['slides', 'document', 'social', 'poster', 'web', 'mobile', 'custom']), themeId: z.string().max(60) }).optional(),
   designSelection: z.object({ artboardId: z.string().max(60), elementIds: z.array(z.string().max(60)).max(400) }).nullable().optional(),
@@ -354,6 +356,7 @@ export function registerIpcHandlers(): void {
 
   handle('tasks:approve', (messageId, toolCallId, decision) => chat.approve(messageId, toolCallId, approvalSchema.parse(decision)));
   handle('tasks:setPermissionMode', (conversationId, mode) => chat.setTaskPermissionMode(conversationId, permissionMode.parse(mode)));
+  handle('tasks:renameFolder', (conversationId, name) => renameTaskFolder(z.string().min(1).max(100).parse(conversationId), z.string().max(200).parse(name)));
   handle('tasks:toolResult', (messageId, toolCallId) => chat.toolResult(messageId, toolCallId));
   handle('tasks:openFile', async (conversationId, path) => {
     const file = await taskFile(conversationId, path);

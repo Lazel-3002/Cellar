@@ -98,8 +98,8 @@ function shardTensorSizes(tensors: TensorLike[]): number[] {
   });
 }
 
-/** Bump when the summary gains a field, so summaries cached before it are read again from the file. 2: mtpLayers. 3: adapter. 4: preservesThinking. 5: decisionType. 6: recurrent, and sizes of unknown tensor types. 7: effortValues, and templates with both thinking switches are effort-off. */
-export const GGUF_SUMMARY_VERSION = 7;
+/** Bump when the summary gains a field, so summaries cached before it are read again from the file. 2: mtpLayers. 3: adapter. 4: preservesThinking. 5: decisionType. 6: recurrent, and sizes of unknown tensor types. 7: effortValues, and templates with both thinking switches are effort-off. 8: perLayerEmbd. */
+export const GGUF_SUMMARY_VERSION = 8;
 
 /**
  * A LoRA adapter's shape, from its tensors (adapters carry no hyperparameters but `adapter.lora.alpha`). `lora_a`
@@ -170,6 +170,7 @@ export function summarizeGguf(shards: ParsedShard[], parameterCount?: number): G
   let total = 0;
   let nonLayer = 0;
   let outputLayer = 0;
+  let perLayerEmbd = 0;
   for (const shard of shards) {
     const sizes = shardTensorSizes(shard.tensorInfos);
     for (const [index, t] of shard.tensorInfos.entries()) {
@@ -190,6 +191,7 @@ export function summarizeGguf(shards: ParsedShard[], parameterCount?: number): G
       } else {
         nonLayer += bytes;
         if (/^output(_norm)?\.weight$/.test(t.name)) outputLayer += bytes;
+        if (t.name === 'per_layer_token_embd.weight') perLayerEmbd += bytes;
       }
     }
   }
@@ -237,7 +239,7 @@ export function summarizeGguf(shards: ParsedShard[], parameterCount?: number): G
     preservesThinking: !!template && /\bpreserve_thinking\b/.test(template),
     baseModelRepo: hfRepoFromUrl(md['general.base_model.0.repo_url']),
     adapter,
-    tensorBytes: { total, nonLayer, outputLayer, perLayer, expertsPerLayer },
+    tensorBytes: { total, nonLayer, outputLayer, perLayer, expertsPerLayer, perLayerEmbd: perLayerEmbd || undefined },
   };
 }
 

@@ -228,7 +228,7 @@ export class TaskRunner {
       const recent = settings.get().recentFolders.filter((f) => f.toLowerCase() !== options.folder!.toLowerCase());
       settings.update({ recentFolders: [options.folder, ...recent] });
     } else {
-      workDir = await createDatedFolder(join(paths().cellarHome, 'tasks'), conversationId);
+      workDir = await createDatedFolder(join(paths().cellarHome, 'tasks'), conversationId, options.folderName);
     }
     return {
       folder: options.folder,

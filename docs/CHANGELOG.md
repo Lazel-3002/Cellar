@@ -3,6 +3,28 @@
 Every entry here is a real released version. See `docs/ROADMAP.md` for the fuller
 milestone-by-milestone story of how Cellar got here.
 
+## 15.0.0 — 2026-12-04
+**Computer use, images, voice everywhere, a local API and training**
+
+### Added
+- Computer use: the model can see the Windows desktop and work the mouse and keyboard in your own apps. Small models get numbered controls, an on-screen bar shows what it is doing, and anything that sends, buys or deletes asks first.
+- Image: generate and edit pictures locally with Qwen Image 2.1. References on the left, a canvas you can mark up in the middle, settings on the right. Design, Chat and Cowork can make and edit images too.
+- Benchmark: measure the models on this computer across reasoning, tool use, instructions, coding, bug hunting and speed, with a leaderboard and every transcript kept.
+- Voice anywhere: talk into any app. Hold Ctrl+Win to dictate (cleaned up and pasted at the cursor), Alt+Win to ask about the screen or rewrite the selection, Ctrl+Alt+Win to have it done with computer use. A bar sits at the bottom of the screen, with your own instructions and local history.
+- Local API server: other apps on this computer can use Cellar's models through Ollama (`:11434`) and LM Studio (`:1234`) style routes, plus OpenAI routes.
+- Train (optional, set up on request): LoRA fine-tuning of small models (up to about 8B) on your GPU from your own data. Adapters load on top of the GGUF models you already have. Setup is a separate screen that shows the download size first, and Remove in Settings frees it all.
+- Load settings accept LoRA adapters, one per `--lora`, with a strength for each.
+- Parallel downloads from the Model Hub, and a folder name you can rename for automatic folders.
+
+### Changed
+- Image and chat models share the GPU through one gate: an image job waits for running chats, and the chat models reload afterwards.
+- A MoE model whose experts spill into RAM gets a larger batch and a smaller draft length, tuned for 8 GB cards.
+
+### Fixed
+- The browser's permission handler no longer blocks the microphone for all of Cellar.
+- CPU-only llama.cpp models no longer evict the chat model from the GPU.
+- The memory-estimate fit for MTP drafts no longer runs out of memory during warm-up.
+
 ## 8.0.0 — 2026-09-23
 **Study: your book beside a tutor**
 

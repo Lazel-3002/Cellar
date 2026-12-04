@@ -23,7 +23,7 @@ const { readManifest } = await import('../../src/main/code/snapshots');
 const { codePermissionMode } = await import('../../src/shared/code-commands');
 const { prepareCodeSession } = await import('../../src/main/code/session');
 const { snapshotChangeSet } = await import('../../src/main/code/changes-files');
-const { createDatedFolder } = await import('../../src/main/system/dated-folder');
+const { cleanFolderName, createDatedFolder } = await import('../../src/main/system/dated-folder');
 type ChatRequest = import('../../src/main/providers/types').ChatRequest;
 type Provider = import('../../src/main/providers/types').Provider;
 
@@ -389,4 +389,23 @@ describe('Code sessions', () => {
     expect(step.result).toContain('second');
     expect(sawLive).toBe(true);
   }, 30_000);
+});
+
+describe('folder names', () => {
+  it('turns what the user types into a safe folder name', () => {
+    expect(cleanFolderName('  My app: v2?  ')).toBe('My app- v2');
+    expect(cleanFolderName('..\\..\\evil')).toBe('evil');
+    expect(cleanFolderName('trailing. . ')).toBe('trailing');
+    expect(cleanFolderName('CON')).toBe('folder-CON');
+    expect(cleanFolderName('...')).toBe('');
+    expect(cleanFolderName('Türkçe proje')).toBe('Türkçe proje');
+  });
+
+  it('creates a folder with the chosen name, numbered when taken, dated when unusable', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'cellar-named-'));
+    expect(basename(await createDatedFolder(parent, '4285ec49-aaaa', 'snake game'))).toBe('snake game');
+    expect(basename(await createDatedFolder(parent, '4285ec49-bbbb', 'snake game'))).toBe('snake game-2');
+    expect(basename(await createDatedFolder(parent, '4285ec49-cccc', '??'))).toMatch(/^\d{4}-\d\d-\d\d-4285ec49$/);
+    await rm(parent, { recursive: true, force: true });
+  });
 });

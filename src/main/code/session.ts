@@ -17,12 +17,12 @@ const safeName = (name: string) => name.replace(/[^\w.-]+/g, '-').replace(/^-+|-
 type SessionFolder = Pick<RepoInfo, 'path' | 'name' | 'isGit' | 'branch' | 'branches'>;
 
 /**
- * The folder of a session started without one: ~/.cellar/code/sessions/<date>-<id>, new and empty.
+ * The folder of a session started without one: ~/.cellar/code/sessions/<name or date-id>, new and empty.
  * It is deliberately a plain folder (no `git init`), and git is not asked about it, so a repository
  * further up can never take its place.
  */
-async function newSessionFolder(conversationId: string): Promise<SessionFolder> {
-  const path = await createDatedFolder(join(paths().cellarHome, 'code', 'sessions'), conversationId);
+async function newSessionFolder(conversationId: string, name?: string): Promise<SessionFolder> {
+  const path = await createDatedFolder(join(paths().cellarHome, 'code', 'sessions'), conversationId, name);
   return { path, name: basename(path), isGit: false, branches: [] };
 }
 
@@ -32,7 +32,7 @@ async function newSessionFolder(conversationId: string): Promise<SessionFolder> 
  * the agent's work stays isolated.
  */
 export async function prepareCodeSession(conversationId: string, options: CodeStartOptions, request: string): Promise<TaskState> {
-  const info = options.folder ? await repoInfo(options.folder) : await newSessionFolder(conversationId);
+  const info = options.folder ? await repoInfo(options.folder) : await newSessionFolder(conversationId, options.folderName);
   const short = conversationId.replace(/-/g, '').slice(0, 6);
   let workDir = info.path;
   const code: CodeSessionInfo = { repoRoot: info.path, repoName: info.name, isGit: info.isGit, worktree: false, mode: options.mode };

@@ -23,6 +23,7 @@ import { invoke, onEvent } from '@/lib/ipc';
 import { useCommands, useSettings, useVoice } from '@/lib/queries';
 import { PERMISSION_MODES } from '@/lib/tasks';
 import { cn, formatBytes } from '@/lib/utils';
+import { useCodeUi } from '@/stores/code';
 import { useUi } from '@/stores/ui';
 import { ModelPicker } from './ModelPicker';
 import { ToolsDialog, ActiveToolChips, ToolsMenu } from './ToolsMenu';
@@ -196,7 +197,7 @@ export function Composer({
   extraAttachments,
   afterSend,
 }: ComposerProps) {
-  const { setDraft, mode, setMode, thinking, openLoadSettings, coworkFolder, coworkSkipped, coworkProjectId } = useUi();
+  const { setDraft, mode, setMode, thinking, openLoadSettings, coworkFolder, coworkSkipped, coworkFolderName, setCoworkFolderName, coworkProjectId } = useUi();
   const coworkMode = variant === 'home' && mode === 'cowork' && !incognito;
   const isCode = variant === 'code-home' || variant === 'code';
   const isDesign = variant === 'design-home' || variant === 'design';
@@ -423,7 +424,7 @@ export function Composer({
         attachmentIds: [...attachments.map((a) => a.id), ...extra],
         model: model.ref,
         thinking: effectiveThinking(model, thinking),
-        ...(coworkMode ? { task: { folder: coworkSkipped ? null : coworkFolder, permissionMode: homeMode } } : {}),
+        ...(coworkMode ? { task: { folder: coworkSkipped ? null : coworkFolder, folderName: coworkFolderName.trim() || undefined, permissionMode: homeMode } } : {}),
         // /init writes CELLAR.md, so it always starts in Code mode.
         ...(variant === 'code-home' && codeStart ? { code: { ...codeStart, ...newSessionMode, ...(commandName === '/init' ? { mode: 'code' as const } : {}) } } : {}),
         ...(variant === 'design-home' && designStart ? { design: designStart } : {}),
@@ -432,6 +433,9 @@ export function Composer({
         ...(variant === 'math' && mathSelection !== undefined ? { mathSelection } : {}),
         ...(isStudy && studyContext ? { studyContext } : {}),
       });
+      // A typed folder name is used once: the next new task starts blank.
+      if (coworkMode) setCoworkFolderName('');
+      if (variant === 'code-home') useCodeUi.getState().setFolderName('');
       afterSend?.();
       setText('');
       setDraft(draftKey, '');

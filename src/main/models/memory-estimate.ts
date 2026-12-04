@@ -1,4 +1,4 @@
-import type { FitLevel, GgufSummary, KvCacheType, LoadConfig, MemoryEstimate } from '@shared/types/models';
+import { LAZY_TENSOR_MIN_BYTES, type FitLevel, type GgufSummary, type KvCacheType, type LoadConfig, type MemoryEstimate } from '@shared/types/models';
 
 const MiB = 1024 * 1024;
 
@@ -20,7 +20,7 @@ export interface EstimateInput {
   mmprojBytes: number;
   /** A separate MTP drafter's weights; llama.cpp keeps them on the GPU beside the compute buffers. */
   drafterBytes?: number;
-  config: Pick<LoadConfig, 'gpuLayers' | 'cacheTypeK' | 'cacheTypeV' | 'moeCpuLayers' | 'kvOffload' | 'useMmproj' | 'mmprojOffload' | 'flashAttention' | 'ubatchSize' | 'mtp' | 'draftMax' | 'draftModelPath'>;
+  config: Pick<LoadConfig, 'gpuLayers' | 'cacheTypeK' | 'cacheTypeV' | 'moeCpuLayers' | 'kvOffload' | 'useMmproj' | 'mmprojOffload' | 'flashAttention' | 'ubatchSize' | 'mtp' | 'draftMax' | 'draftModelPath' | 'keepNgramTableInRam'>;
   contextLength: number;
 }
 
@@ -115,7 +115,9 @@ export function estimateMemory(input: EstimateInput, budget: MemoryBudget): Memo
   }
 
   let gpuBytes = gpuLayers > 0 ? fixedGpu : 0;
-  let cpuBytes = nonLayer + (cfg.mmprojOffload && gpuLayers > 0 ? 0 : mmprojBytes);
+  const table = haveTensors ? s.tensorBytes.perLayerEmbd ?? 0 : 0;
+  const diskBytes = table > LAZY_TENSOR_MIN_BYTES && !cfg.keepNgramTableInRam ? table : 0;
+  let cpuBytes = nonLayer - diskBytes + (cfg.mmprojOffload && gpuLayers > 0 ? 0 : mmprojBytes);
   for (let i = 0; i < layers; i++) {
     const offloaded = i >= layers - gpuLayers;
     if (offloaded) {
@@ -149,6 +151,7 @@ export function estimateMemory(input: EstimateInput, budget: MemoryBudget): Memo
     mmprojBytes,
     gpuBytes: Math.round(gpuBytes),
     cpuBytes: Math.round(Math.max(0, cpuBytes)),
+    diskBytes,
     vramBudgetBytes: budget.vramBytes,
     ramBudgetBytes: budget.ramBytes,
   };

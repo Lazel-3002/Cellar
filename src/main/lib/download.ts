@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
+import { DEFAULT_CHUNK_SIZE, downloadParallel, RangeUnsupportedError, readState, removeState, statePath, type ParallelTuning } from './download-parallel';
 
 export interface DownloadOptions {
   url: string;
@@ -15,6 +16,17 @@ export interface DownloadOptions {
   expectedSize?: number;
   /** Called with (receivedBytes, totalBytes). Total is 0 when unknown. */
   onProgress?: (received: number, total: number) => void;
+  /** Split a large file across this many connections. Needs `expectedSize` and Range support. */
+  connections?: number;
+  tuning?: ParallelTuning;
+  /** Called when a file fetched in pieces is read back to check its SHA-256. */
+  onVerify?: () => void;
+}
+
+/** Deletes what an unfinished download of `dest` left behind. */
+export async function removePartial(dest: string): Promise<void> {
+  await rm(`${dest}.part`, { force: true });
+  await removeState(`${dest}.part`);
 }
 
 export class ChecksumError extends Error {
@@ -46,7 +58,44 @@ async function hashExisting(path: string, hash: Hash, signal?: AbortSignal): Pro
 }
 
 /**
- * Streams a URL to disk via a `.part` file, resuming with HTTP Range when a partial file exists,
+ * Fetches a large file over several connections. Returns false when the single-stream path should
+ * handle it instead: small files, one connection, or a server without Range support.
+ */
+async function fetchInPieces(opts: DownloadOptions, part: string): Promise<boolean> {
+  const size = opts.expectedSize;
+  const connections = opts.connections ?? 1;
+  // A part file written in pieces cannot be resumed from its length: use its state, or start over.
+  if (!size) {
+    if (await fileSize(statePath(part))) await removePartial(opts.dest);
+    return false;
+  }
+  let state = await readState(part, size);
+  if (state === 'invalid' || (state && (await fileSize(part)) === 0)) {
+    await removePartial(opts.dest);
+    state = null;
+  }
+
+  const prefix = state ? 0 : await fileSize(part);
+  if (!state && (connections < 2 || prefix > size || size - prefix <= (opts.tuning?.chunkSize ?? DEFAULT_CHUNK_SIZE))) return false;
+
+  try {
+    await downloadParallel(
+      { ...opts.tuning, url: opts.url, part, size, connections, headers: opts.headers, signal: opts.signal, onProgress: opts.onProgress },
+      state ?? (prefix > 0 ? [[0, prefix]] : []),
+    );
+  } catch (err) {
+    // Fall back only while the part file is still a plain prefix. Once it has been written in pieces,
+    // fail and keep it: an odd reply from a proxy should not cost what is already downloaded.
+    if (!(err instanceof RangeUnsupportedError) || state) throw err;
+    if (JSON.stringify(await readState(part, size)) !== JSON.stringify(prefix > 0 ? [[0, prefix]] : [])) throw err;
+    await removeState(part);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Downloads a URL to disk via a `.part` file, resuming with HTTP Range when a partial file exists,
  * and verifying SHA-256 when an expected digest is supplied.
  */
 export async function downloadFile(opts: DownloadOptions): Promise<{ bytes: number; sha256?: string }> {
@@ -55,8 +104,31 @@ export async function downloadFile(opts: DownloadOptions): Promise<{ bytes: numb
 
   const done = await fileSize(opts.dest);
   if (done > 0 && opts.expectedSize && done === opts.expectedSize) {
+    await removePartial(opts.dest);
     opts.onProgress?.(done, done);
     return { bytes: done };
+  }
+
+  const finish = async (bytes: number, digest: string | undefined) => {
+    if (opts.expectedSha256 && digest && digest.toLowerCase() !== opts.expectedSha256.toLowerCase()) {
+      await removePartial(opts.dest);
+      throw new ChecksumError(opts.dest);
+    }
+    await rm(opts.dest, { force: true });
+    await rename(part, opts.dest);
+    await removeState(part);
+    return { bytes, sha256: digest };
+  };
+
+  if (await fetchInPieces(opts, part)) {
+    let digest: string | undefined;
+    if (opts.expectedSha256) {
+      opts.onVerify?.();
+      const hash = createHash('sha256');
+      await hashExisting(part, hash, opts.signal);
+      digest = hash.digest('hex');
+    }
+    return finish(opts.expectedSize!, digest);
   }
 
   let start = await fileSize(part);
@@ -115,12 +187,5 @@ export async function downloadFile(opts: DownloadOptions): Promise<{ bytes: numb
     );
   }
 
-  const digest = hash?.digest('hex');
-  if (opts.expectedSha256 && digest && digest.toLowerCase() !== opts.expectedSha256.toLowerCase()) {
-    await rm(part, { force: true });
-    throw new ChecksumError(opts.dest);
-  }
-  await rm(opts.dest, { force: true });
-  await rename(part, opts.dest);
-  return { bytes: received, sha256: digest };
+  return finish(received, hash?.digest('hex'));
 }

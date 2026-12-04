@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { DEFAULT_INFERENCE_PARAMS, DEFAULT_LOAD_CONFIG, KV_CACHE_TYPES, type InferenceParams, type LoadConfig, type ModelDetail } from '@shared/types/models';
+import { DEFAULT_INFERENCE_PARAMS, DEFAULT_LOAD_CONFIG, KV_CACHE_TYPES, LAZY_TENSOR_MIN_BYTES, type InferenceParams, type LoadConfig, type ModelDetail } from '@shared/types/models';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input, NumberInput, Segmented, Select, Slider, Switch, Textarea } from '@/components/ui/form';
@@ -121,6 +121,7 @@ function LlamaCppLoadSettings({ detail, cfg, set }: { detail: ModelDetail; cfg: 
   const gpuMode = cfg.gpuLayers === 'auto' ? 'auto' : cfg.gpuLayers === 'all' ? 'all' : 'custom';
   const isMoe = (g?.expertCount ?? 0) > 1;
   const moeMode = cfg.moeCpuLayers === 'all' ? 'all' : cfg.moeCpuLayers > 0 ? 'custom' : 'off';
+  const table = g?.tensorBytes.perLayerEmbd ?? 0;
 
   return (
     <>
@@ -157,6 +158,11 @@ function LlamaCppLoadSettings({ detail, cfg, set }: { detail: ModelDetail; cfg: 
         <Field label="Offload KV cache to GPU" description="Keep the context cache in VRAM (faster). Turn off to save VRAM.">
           <Switch checked={cfg.kvOffload} onCheckedChange={(kvOffload) => set({ kvOffload })} />
         </Field>
+        {table > LAZY_TENSOR_MIN_BYTES && (
+          <Field label="Keep n-gram table in RAM" description={`This model has a ${formatBytes(table)} n-gram table. Off, it is read from disk as needed and takes no RAM, but reading prompts can be much slower, especially from a slow drive.`}>
+            <Switch checked={!!cfg.keepNgramTableInRam} onCheckedChange={(keepNgramTableInRam) => set({ keepNgramTableInRam })} />
+          </Field>
+        )}
         {isMoe && (
           <Field stacked label="Mixture-of-experts offload" description={`This model has ${g?.expertCount} experts. Keeping expert weights on the CPU frees a lot of VRAM with a modest speed cost.`}>
             <div className="flex items-center gap-3">

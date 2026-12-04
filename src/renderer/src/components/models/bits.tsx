@@ -91,6 +91,11 @@ export function MemoryBars({ estimate }: { estimate: MemoryEstimate }) {
           </span>
         </div>
       </div>
+      {estimate.diskBytes > 0 && (
+        <p className="text-[12px] text-muted-foreground">
+          {formatBytes(estimate.diskBytes)} of the weights is an n-gram table read from disk, so it is not counted in the bars.
+        </p>
+      )}
     </div>
   );
 }

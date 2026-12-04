@@ -201,6 +201,8 @@ export interface ApprovalDecision {
 
 export interface TaskStartOptions {
   folder: string | null;
+  /** Name for the new folder when `folder` is null; dated when left out. */
+  folderName?: string;
   permissionMode: PermissionMode;
   /** Run commands without asking (scheduled tasks that the user allowed to). */
   allowCommands?: boolean;

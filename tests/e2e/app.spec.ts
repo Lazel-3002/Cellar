@@ -381,6 +381,56 @@ test('cowork works through a task in a chosen folder, asking before it writes', 
   }
 });
 
+test('a new folder takes the chosen name and can be renamed later, in Cowork and Code', async () => {
+  const list = () => ipc<Array<{ id: string }>>('chat:list', { kinds: ['task', 'code'] });
+  const before = new Set((await list()).map((c) => c.id));
+  await goHome();
+  await win.getByRole('button', { name: 'Cowork', exact: true }).click();
+  await selectModel('mock-echo');
+  // A folder picked by an earlier test stays picked until removed.
+  const picked = win.getByRole('button', { name: /^Remove cellar-/ });
+  if (await picked.isVisible()) await picked.click();
+  await win.getByTestId('new-folder-name').fill('holiday plans');
+  await win.screenshot({ path: join(project, 'test-results', 'e2e-folder-name-cowork.png') });
+  await send('Say hello');
+  const panel = win.getByTestId('task-panel');
+  await expect(panel).toContainText('holiday plans', { timeout: 20_000 });
+  await expect(panel.getByTestId('rename-folder')).toBeEnabled({ timeout: 20_000 });
+  await panel.getByTestId('rename-folder').click();
+  await win.getByRole('textbox', { name: 'Folder name' }).fill('summer trip');
+  await win.screenshot({ path: join(project, 'test-results', 'e2e-folder-rename.png') });
+  await win.getByTestId('confirm-rename-folder').click();
+  await expect(panel).toContainText('summer trip');
+  expect(existsSync(join(profile, 'home', 'tasks', 'summer trip'))).toBe(true);
+  expect(existsSync(join(profile, 'home', 'tasks', 'holiday plans'))).toBe(false);
+
+  await win.locator('button[aria-label="Code"]').click();
+  await win.getByRole('link', { name: 'New session' }).click();
+  await win.getByTestId('code-repo').click();
+  const fresh = win.getByRole('menuitem', { name: 'New folder for this session' });
+  if (await fresh.isVisible()) await fresh.click();
+  else await win.keyboard.press('Escape');
+  await win.getByTestId('new-folder-name').fill('snake game');
+  await win.screenshot({ path: join(project, 'test-results', 'e2e-folder-name-code.png') });
+  await send('Say hello');
+  const header = win.getByTestId('rename-folder').filter({ hasText: 'snake game' });
+  await expect(header).toBeVisible({ timeout: 20_000 });
+  await expect(win.getByText('Done', { exact: true })).toBeVisible({ timeout: 20_000 });
+  // An open terminal holds the folder; renaming closes it first.
+  await win.getByTestId('pane-tab-terminal').click();
+  await win.waitForTimeout(2000);
+  await header.click();
+  await win.getByRole('textbox', { name: 'Folder name' }).fill('tetris');
+  await win.getByTestId('confirm-rename-folder').click();
+  await expect(win.getByTestId('rename-folder').filter({ hasText: 'tetris' })).toBeVisible({ timeout: 20_000 });
+  await expect(win.getByTestId('code-sidebar')).toContainText('tetris');
+  expect(existsSync(join(profile, 'home', 'code', 'sessions', 'tetris'))).toBe(true);
+  await win.screenshot({ path: join(project, 'test-results', 'e2e-folder-renamed.png') });
+  // Later tests count sessions, so remove the ones made here.
+  await ipc('chat:delete', (await list()).map((c) => c.id).filter((id) => !before.has(id)));
+  await win.getByRole('button', { name: 'Chat and Cowork' }).click();
+});
+
 test('code fixes a bug in its own worktree, with changes, terminal, side chat and cleanup', async () => {
   const repo = mkdtempSync(join(tmpdir(), 'cellar-e2e-repo-'));
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=E2E', '-c', 'user.email=e2e@cellar.local', ...args], { cwd: repo, encoding: 'utf8', windowsHide: true });

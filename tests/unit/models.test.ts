@@ -113,6 +113,33 @@ describe('summarizeGguf', () => {
   });
 });
 
+describe('a large n-gram table', () => {
+  const budget = { vramBytes: 7.3 * GiB, ramBytes: 25.3 * GiB };
+  const withTable = (table: number) =>
+    llama8b({ tensorBytes: { total: 23 * GiB + table, nonLayer: GiB + table, outputLayer: GiB / 2, perLayer: new Array(32).fill((22 * GiB) / 32), expertsPerLayer: new Array(32).fill(0), perLayerEmbd: table } });
+  const estimate = (table: number, keepNgramTableInRam = false) =>
+    estimateMemory({ summary: withTable(table), fileBytes: 23 * GiB + table, mmprojBytes: 0, contextLength: 4096, config: { ...DEFAULT_LOAD_CONFIG, keepNgramTableInRam } }, budget);
+
+  it('stays on disk, so it does not count against RAM', () => {
+    const lazy = estimate(10.7 * GiB);
+    const resident = estimate(10.7 * GiB, true);
+    expect(lazy.diskBytes).toBe(10.7 * GiB);
+    expect(resident.diskBytes).toBe(0);
+    expect(resident.cpuBytes - lazy.cpuBytes).toBeCloseTo(10.7 * GiB, -1);
+    expect(lazy.fit).toBe('partial');
+    expect(resident.fit).toBe('too-large');
+  });
+
+  it('is counted in RAM when small enough for llama.cpp to load it', () => {
+    expect(estimate(2 * GiB).diskBytes).toBe(0);
+  });
+
+  it('is read from the tensor list', () => {
+    const summary = summarizeGguf([{ metadata: { 'general.architecture': 'qwen4exp' }, tensorInfos: [{ name: 'per_layer_token_embd.weight', shape: [128n, 1000n], dtype: 0 }] }]);
+    expect(summary.tensorBytes.perLayerEmbd).toBe(128 * 1000 * 4);
+  });
+});
+
 describe('estimateMemory', () => {
   const budget = { vramBytes: 8 * GiB - 700 * MiB, ramBytes: 25 * GiB };
 

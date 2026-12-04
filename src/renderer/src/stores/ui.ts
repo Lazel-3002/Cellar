@@ -29,6 +29,8 @@ interface UiState {
   /** Cowork home: the chosen folder, or null with `coworkSkipped` when the user chose no folder. */
   coworkFolder: string | null;
   coworkSkipped: boolean;
+  /** Name for the folder a task without one gets; empty means a dated one. */
+  coworkFolderName: string;
   coworkProjectId: string | null;
   taskPanelOpen: boolean;
   changelogOpen: boolean;
@@ -38,6 +40,7 @@ interface UiState {
   setChangelogOpen: (open: boolean) => void;
   setCoworkFolder: (folder: string | null) => void;
   setCoworkSkipped: (skipped: boolean) => void;
+  setCoworkFolderName: (name: string) => void;
   setCoworkProject: (projectId: string | null) => void;
   setTaskPanelOpen: (open: boolean) => void;
   setPendingPrompt: (text: string | null) => void;
@@ -74,6 +77,7 @@ export const useUi = create<UiState>()(
       pendingPrompt: null,
       coworkFolder: null,
       coworkSkipped: false,
+      coworkFolderName: '',
       coworkProjectId: null,
       taskPanelOpen: true,
       changelogOpen: false,
@@ -82,6 +86,7 @@ export const useUi = create<UiState>()(
       setChangelogOpen: (changelogOpen) => set({ changelogOpen }),
       setCoworkFolder: (coworkFolder) => set({ coworkFolder, coworkSkipped: false }),
       setCoworkSkipped: (coworkSkipped) => set(coworkSkipped ? { coworkSkipped, coworkFolder: null } : { coworkSkipped }),
+      setCoworkFolderName: (coworkFolderName) => set({ coworkFolderName }),
       setCoworkProject: (coworkProjectId) => set({ coworkProjectId }),
       setTaskPanelOpen: (taskPanelOpen) => set({ taskPanelOpen }),
       setPendingPrompt: (pendingPrompt) => set({ pendingPrompt }),
