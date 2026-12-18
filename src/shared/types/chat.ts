@@ -74,7 +74,8 @@ export interface Message {
 
 export type ChatExportFormat = 'markdown' | 'json';
 
-export type ThinkingLevel ='off' | 'on' | 'low' | 'medium' | 'high';
+export const THINKING_LEVELS = ['off', 'on', 'low', 'medium', 'high', 'xhigh'] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 export interface ConversationSettings {
   thinking?: ThinkingLevel;

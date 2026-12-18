@@ -203,6 +203,8 @@ export interface AppSettings {
   autoCompact: boolean;
   /** Percent of the model's context window at which auto-compact starts (40–95). */
   autoCompactThreshold: number;
+  /** Let models search the public MCP registry and propose installing an extension (the user always confirms). Off by default. */
+  extensionTools: boolean;
   /** Computer use: let models see the screen and use the mouse and keyboard (Windows). Off by default. */
   computerUse: boolean;
   /** Computer-use steps per turn before Cellar pauses the agent. */

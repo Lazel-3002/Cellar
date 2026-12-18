@@ -103,10 +103,14 @@ export function runCode(code: string, name: string, tests: CodeTest[], timeoutMs
   });
 }
 
-/** The code from a reply: the last ```js/```javascript block, else the last fenced block, else the whole reply. */
-export function extractCode(text: string): string {
+/**
+ * The code from a reply: the last ```js/```javascript block, else the last fenced block, else the whole reply.
+ * With `name`, the last of those blocks that defines it, so examples after the answer are not graded in its place.
+ */
+export function extractCode(text: string, name?: string): string {
   const blocks = [...text.matchAll(/```([\w+-]*)[^\n]*\n([\s\S]*?)```/g)];
   const js = blocks.filter((b) => /^(js|javascript|mjs|cjs|node)$/i.test(b[1]));
-  const pick = js.at(-1) ?? blocks.at(-1);
+  const defines = name ? new RegExp(`\\b(?:function\\s*\\*?|class|const|let|var)\\s+${name}\\b`) : undefined;
+  const pick = (defines && (js.findLast((b) => defines.test(b[2])) ?? blocks.findLast((b) => defines.test(b[2])))) || (js.at(-1) ?? blocks.at(-1));
   return (pick ? pick[2] : text).trim();
 }

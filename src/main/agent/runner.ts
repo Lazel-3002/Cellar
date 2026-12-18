@@ -1078,8 +1078,10 @@ export class TaskRunner {
       // A computer step that sends, pays, deletes or closes (see riskOf) is never the reviewer model's to allow.
       const isRiskyComputerStep = tool.category === 'computer' && request?.kind === 'action';
       let answer: string | undefined;
-      const needsApproval = isQuestion || (isExpert && !task.expertAllowed) || (needsApprovalBase && mode !== 'bypass');
-      if (request && needsApproval && !isQuestion && !isExpert && !isRiskyComputerStep && mode === 'auto' && ctx.autoApprove) {
+      // An `alwaysAsk` tool (installing an extension) is the user's call in every mode, like a question.
+      const alwaysAsk = !!tool.alwaysAsk && !!request;
+      const needsApproval = isQuestion || alwaysAsk || (isExpert && !task.expertAllowed) || (needsApprovalBase && mode !== 'bypass');
+      if (request && needsApproval && !isQuestion && !alwaysAsk && !isExpert && !isRiskyComputerStep && mode === 'auto' && ctx.autoApprove) {
         call.approval = request;
         const verdict = await ctx.autoApprove(request);
         if (!verdict.allow) {

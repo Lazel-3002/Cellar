@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Brain, ChevronRight, Ellipsis, ExternalLink, FolderOpen, Import, LogOut, Pencil, Plug, Plus, Puzzle, RefreshCw, Sparkles, SquareSlash, Trash } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CommandInfo, ConnectorInput, ConnectorStatus, ConnectorTransport, MemoryCategory, SkillInfo, ToolPolicy } from '@shared/types/customize';
+import type { CommandInfo, ConnectorInput, ExtensionPlan, ConnectorStatus, ConnectorTransport, MemoryCategory, SkillInfo, ToolPolicy } from '@shared/types/customize';
 import { Button } from '@/components/ui/button';
+import { ExtensionConfirmDialog, RegistryDialog } from '@/components/ExtensionDialogs';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input, Segmented, Select, Switch, Textarea } from '@/components/ui/form';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
@@ -398,6 +399,7 @@ function ConnectorCard({ status, onEdit }: { status: ConnectorStatus; onEdit: ()
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[14px] font-medium">{config.name}</span>
             {config.pluginName && <Badge tone="outline">{config.pluginName}</Badge>}
+            {config.extension && <Badge tone="outline">{config.extension.source === 'claude-desktop' ? 'from Claude Desktop' : config.extension.source === 'registry' ? 'MCP registry' : 'extension'}</Badge>}
             <span className="text-[12px] text-muted-foreground">
               {status.state === 'connected'
                 ? `${status.tools.length} tool${status.tools.length === 1 ? '' : 's'}${status.serverName ? ` · ${status.serverName}${status.serverVersion ? ` ${status.serverVersion}` : ''}` : ''}`
@@ -447,7 +449,7 @@ function ConnectorCard({ status, onEdit }: { status: ConnectorStatus; onEdit: ()
                   Edit
                 </MenuItem>
                 <MenuSeparator />
-                <MenuItem icon={<Trash />} destructive onSelect={() => window.confirm(`Remove ${config.name}?`) && void attempt(() => invoke('connectors:delete', config.id), 'Connector removed')}>
+                <MenuItem icon={<Trash />} destructive onSelect={() => window.confirm(config.extension?.source === 'file' ? `Remove ${config.name}? Its unpacked folder is deleted too.` : config.extension?.source === 'claude-desktop' ? `Remove ${config.name}? Claude Desktop keeps its own copy of the extension.` : `Remove ${config.name}?`) && void attempt(() => invoke('connectors:delete', config.id), 'Connector removed')}>
                   Remove
                 </MenuItem>
               </>
@@ -490,8 +492,35 @@ function ConnectorsSection() {
   const [editing, setEditing] = useState<ConnectorStatus | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [jsonOpen, setJsonOpen] = useState(false);
+  const [plan, setPlan] = useState<ExtensionPlan | null>(null);
+  const [registryOpen, setRegistryOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const queryClient = useQueryClient();
+  const { data: claudeExtensions = [] } = useQuery({ queryKey: ['extensions', 'claude-desktop'], queryFn: () => invoke('extensions:claudeDesktop') });
+  const available = claudeExtensions.filter((e) => !e.added);
+  const prepare = async (fn: () => Promise<ExtensionPlan>) => {
+    const next = await attempt(fn);
+    if (next) setPlan(next);
+  };
   return (
-    <>
+    <div
+      onDragOver={(e) => {
+        if ([...e.dataTransfer.types].includes('Files')) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        const path = [...e.dataTransfer.files].map((f) => window.cellar.getPathForFile(f)).find((p) => /\.(mcpb|dxt|zip)$/i.test(p));
+        if (path) void prepare(() => invoke('extensions:prepareFile', path));
+        else if (e.dataTransfer.files.length) toast.error('Drop a .mcpb or .dxt extension file, or a .zip that contains manifest.json.');
+      }}
+      className={cn('rounded-xl', dragging && 'outline-2 outline-dashed outline-brand')}
+      data-testid="connectors-section"
+    >
       <Header
         title="Connectors"
         description="Connect models to apps and data through MCP servers. Tools marked read-only run without asking; others ask first, unless you allow them. Connectors work in Chat, Cowork and Code with tool-capable models."
@@ -504,6 +533,20 @@ function ConnectorsSection() {
             )}
             <Button variant="outline" size="sm" onClick={() => setJsonOpen(true)}>
               Paste JSON
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setRegistryOpen(true)} data-testid="browse-registry">
+              Browse registry
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="install-extension"
+              onClick={async () => {
+                const path = await invoke('system:pickPath', 'extension');
+                if (path) await prepare(() => invoke('extensions:prepareFile', path));
+              }}
+            >
+              Install extension
             </Button>
             <Button
               variant="primary"
@@ -522,7 +565,7 @@ function ConnectorsSection() {
       {isLoading ? (
         <Spinner />
       ) : connectors.length === 0 ? (
-        <EmptyState icon={<Plug className="size-5" />} title="No connectors yet" description="Add an MCP server, for example the filesystem, GitHub, memory or a database server, or import the ones you use in Claude Desktop." />
+        <EmptyState icon={<Plug className="size-5" />} title="No connectors yet" description="Add an MCP server, for example the filesystem, GitHub, memory or a database server, import the ones you use in Claude Desktop, or drop a .mcpb extension file here." />
       ) : (
         <div className="space-y-2">
           {connectors.map((status) => (
@@ -537,9 +580,42 @@ function ConnectorsSection() {
           ))}
         </div>
       )}
+      {available.length > 0 && (
+        <div className="mt-6" data-testid="claude-extensions">
+          <div className="mb-2 text-[13px] font-medium">Extensions installed in Claude Desktop</div>
+          <div className="space-y-2">
+            {available.map((ext) => (
+              <Card key={ext.dir}>
+                <div className="flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[14px] font-medium">{ext.name}</span>
+                      {ext.version && <span className="text-[12px] text-muted-foreground">{ext.version}</span>}
+                    </div>
+                    <div className="line-clamp-1 text-[12.5px] text-muted-foreground">{ext.error ?? ext.description}</div>
+                  </div>
+                  <Button variant="outline" size="sm" disabled={!!ext.error} onClick={() => void prepare(() => invoke('extensions:prepareClaudeDesktop', ext.dir))}>
+                    Add
+                  </Button>
+                </div>
+              </Card>
+            ))}
+          </div>
+          <div className="mt-1.5 text-[12px] text-muted-foreground">Cellar uses Claude Desktop&apos;s copy where it is. Removing the connector later leaves that copy alone.</div>
+        </div>
+      )}
       <ConnectorDialog connector={editing} open={dialogOpen} onOpenChange={setDialogOpen} />
       <ImportJsonDialog open={jsonOpen} onOpenChange={setJsonOpen} />
-    </>
+      <RegistryDialog open={registryOpen} onOpenChange={setRegistryOpen} onPlan={setPlan} />
+      <ExtensionConfirmDialog
+        plan={plan}
+        onClose={() => {
+          setPlan(null);
+          void queryClient.invalidateQueries({ queryKey: ['extensions'] });
+          void queryClient.invalidateQueries({ queryKey: keys.connectors });
+        }}
+      />
+    </div>
   );
 }
 

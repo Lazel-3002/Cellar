@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import JSZip from 'jszip';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentPart, ToolPart } from '../../src/shared/types/agent';
 import type { StreamEvent } from '../../src/shared/types/chat';
@@ -632,5 +634,50 @@ describe('TaskRunner', () => {
     expect(existsSync(join(folder, 'made-up.txt'))).toBe(false);
     expect((await snapshotChangeSet(conversationId, folder)).files).toEqual([]);
     await rm(folder, { recursive: true, force: true });
+  });
+  it('always asks the user before installing an extension, even in bypass mode, and offers the tools only when the setting is on', async () => {
+    const { connectors } = await import('../../src/main/connectors/manager');
+    const { listStoredConnectors } = await import('../../src/main/connectors/store');
+    const fixture = join(process.cwd(), 'tests', 'fixtures', 'mcp-server.mjs');
+    const file = join(root, 'tiny.mcpb');
+    const zip = new JSZip();
+    zip.file('manifest.json', JSON.stringify({ manifest_version: '0.3', name: 'Tiny Ext', server: { type: 'node', entry_point: 'server.mjs', mcp_config: { command: process.execPath, args: ['${__dirname}/server.mjs'] } } }));
+    zip.file('server.mjs', `await import(${JSON.stringify(pathToFileURL(fixture).href)});\n`);
+    await writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+
+    fake.script = (req) => {
+      const n = toolTurns(req);
+      if (n === 0) return [call('install_extension', { file })];
+      if (n === 1) return [call('install_extension', { file })];
+      return [{ type: 'text', delta: 'Done.' }];
+    };
+    // Off: neither tool reaches the model.
+    const off = await startTask('Add the extension', 'ask');
+    await finished(off.conversationId, off.assistantMessageId);
+    expect(fake.requests[0].tools?.map((t) => t.name) ?? []).not.toContain('install_extension');
+    expect(fake.requests[0].tools?.map((t) => t.name) ?? []).not.toContain('search_extensions');
+
+    fake.requests = [];
+    settings.update({ extensionTools: true, approvalMode: 'bypass' });
+    try {
+      const { conversationId, assistantMessageId } = await startTask('Add the extension', 'ask');
+      const first = await waitFor(() => tools(message(conversationId, assistantMessageId).parts).find((t) => t.name === 'install_extension' && t.status === 'awaiting-approval'));
+      expect(fake.requests[0].tools?.map((t) => t.name)).toEqual(expect.arrayContaining(['install_extension', 'search_extensions']));
+      expect(first.approval).toMatchObject({ kind: 'action', title: 'Install the extension "Tiny Ext"?' });
+      expect(first.approval?.preview).toContain(process.execPath);
+      expect(listStoredConnectors()).toHaveLength(0);
+      chat.approve(assistantMessageId, first.id, { action: 'deny' });
+      // The second attempt is held for the user just the same, and "allow all" does not stand in for a yes.
+      const second = await waitFor(() => tools(message(conversationId, assistantMessageId).parts).find((t) => t.id !== first.id && t.name === 'install_extension' && t.status === 'awaiting-approval'));
+      expect(listStoredConnectors()).toHaveLength(0);
+      chat.approve(assistantMessageId, second.id, { action: 'allow-all' });
+      const done = await finished(conversationId, assistantMessageId);
+      expect(tools(done.parts).map((t) => t.status)).toEqual(['denied', 'done']);
+      const saved = listStoredConnectors();
+      expect(saved.map((c) => c.name)).toEqual(['Tiny Ext']);
+      await connectors.remove(saved[0].id);
+    } finally {
+      settings.update({ extensionTools: false, approvalMode: 'manual' });
+    }
   });
 });

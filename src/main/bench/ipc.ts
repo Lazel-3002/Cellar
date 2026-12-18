@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BENCH_VERSION } from '@shared/types/bench';
+import { THINKING_LEVELS } from '@shared/types/chat';
 import { handle } from '../ipc/register';
 import { benchRunner, suiteInfo } from './runner';
 import { deleteRun, getRun, leaderboard, listResults, listRuns, markInterrupted } from './store';
@@ -13,7 +14,7 @@ const runRequest = z.object({
   models: z.array(z.object({ providerId: z.string().min(1).max(200), modelId: z.string().min(1).max(1000) })).min(1).max(20),
   suites: z.array(z.enum(['reasoning', 'instructions', 'coding', 'tools', 'bugs', 'speed'])).min(1),
   repeats: z.number().int().min(1).max(5),
-  thinking: z.enum(['off', 'on', 'low', 'medium', 'high']),
+  thinking: z.enum(THINKING_LEVELS),
   maxTokens: z.number().int().min(512).max(262_144).nullable().optional(),
   seed: z.string().max(80).nullable(),
 });

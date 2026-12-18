@@ -3,6 +3,18 @@
 Every entry here is a real released version. See `docs/ROADMAP.md` for the fuller
 milestone-by-milestone story of how Cellar got here.
 
+## 15.0.1 — 2026-12-19
+**XHigh thinking, Basalt models, connector extensions and a Benchmark fix**
+
+### Added
+- Connector extensions: install a `.mcpb` / `.dxt` extension (button or drag and drop), add the ones Claude Desktop already has, or search the public MCP registry. Cellar shows the exact command and nothing is saved or started until you confirm. Models can find and propose extensions too, off by default (composer tools menu, "Find extensions"), and every install asks you, in every approval mode.
+- XHigh thinking for Qwen 4: the picker offers Off / Low / High / XHigh on llama.cpp, Strata and PolyStrata when the model's template takes both high and xhigh.
+- Basalt servers: each model's thinking levels and picture support are read from the server instead of guessed from its name.
+
+### Fixed
+- Benchmark coding: when a reply showed example calls after the answer, the examples were graded instead of the function. The block that defines the function is graded now.
+- On PolyStrata, Medium ran as High and XHigh could not be reached.
+
 ## 15.0.0 — 2026-12-04
 **Computer use, images, voice everywhere, a local API and training**
 

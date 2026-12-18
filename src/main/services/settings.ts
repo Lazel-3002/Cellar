@@ -126,6 +126,7 @@ function defaults(): StoredSettings {
     pauseOnRepeatedCalls: true,
     autoCompact: true,
     autoCompactThreshold: 80,
+    extensionTools: false,
     // Off by default: the model driving the real mouse and keyboard is something to opt into.
     computerUse: false,
     computerMaxSteps: 60,
@@ -307,6 +308,7 @@ class SettingsService {
     if (patch.pauseOnRepeatedCalls !== undefined) set('pauseOnRepeatedCalls', !!patch.pauseOnRepeatedCalls);
     if (patch.autoCompact !== undefined) set('autoCompact', !!patch.autoCompact);
     if (patch.autoCompactThreshold !== undefined) set('autoCompactThreshold', clamp(Math.round(patch.autoCompactThreshold), 40, 95));
+    if (patch.extensionTools !== undefined) set('extensionTools', !!patch.extensionTools);
     if (patch.computerUse !== undefined) set('computerUse', !!patch.computerUse);
     if (patch.computerMaxSteps !== undefined) set('computerMaxSteps', clamp(patch.computerMaxSteps, 5, 300));
     if (patch.computerScreenMode !== undefined && ['controls', 'image'].includes(patch.computerScreenMode)) set('computerScreenMode', patch.computerScreenMode);

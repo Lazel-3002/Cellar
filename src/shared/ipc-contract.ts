@@ -90,7 +90,10 @@ import type {
   CommandInfo,
   CommandInput,
   ConnectorInput,
+  ClaudeDesktopExtension,
   ConnectorStatus,
+  ExtensionPlan,
+  RegistryServer,
   MemoryItem,
   MemoryTopic,
   MemoryImportResult,
@@ -325,7 +328,7 @@ export interface IpcInvokeMap {
   /** Quick entry: show the main window on a conversation. */
   'app:openConversation': Handler<[conversationId: string, kind: ConversationKind], void>;
   'app:hideQuickEntry': Handler<[], void>;
-  'system:pickPath': Handler<[kind: 'skill' | 'plugin'], string | null>;
+  'system:pickPath': Handler<[kind: 'skill' | 'plugin' | 'extension'], string | null>;
 
   'skills:list': Handler<[], SkillInfo[]>;
   'skills:get': Handler<[id: string], SkillDetail>;
@@ -365,6 +368,15 @@ export interface IpcInvokeMap {
   'connectors:setToolPolicy': Handler<[id: string, tool: string, policy: ToolPolicy | null], void>;
   'connectors:importJson': Handler<[json: string], number>;
   'connectors:importClaude': Handler<[], number>;
+  /** Extensions Claude Desktop installed (Claude Extensions folder). */
+  'extensions:claudeDesktop': Handler<[], ClaudeDesktopExtension[]>;
+  /** The next four: install in two steps. `prepare*` saves and runs nothing and returns what would run; `confirm` adds the connector. */
+  'extensions:prepareClaudeDesktop': Handler<[dir: string], ExtensionPlan>;
+  'extensions:prepareFile': Handler<[path: string], ExtensionPlan>;
+  'extensions:prepareRegistry': Handler<[name: string, option?: number], ExtensionPlan>;
+  'extensions:confirm': Handler<[token: string, values: Record<string, string>], ConnectorStatus>;
+  'extensions:cancel': Handler<[token: string], void>;
+  'extensions:registrySearch': Handler<[query: string], RegistryServer[]>;
 
   'memory:list': Handler<[], MemoryItem[]>;
   'memory:add': Handler<[content: string], MemoryItem>;
@@ -821,6 +833,13 @@ const invokeChannelFlags: Record<InvokeChannel, true> = {
   'connectors:setToolPolicy': true,
   'connectors:importJson': true,
   'connectors:importClaude': true,
+  'extensions:claudeDesktop': true,
+  'extensions:prepareClaudeDesktop': true,
+  'extensions:prepareFile': true,
+  'extensions:prepareRegistry': true,
+  'extensions:confirm': true,
+  'extensions:cancel': true,
+  'extensions:registrySearch': true,
   'memory:list': true,
   'memory:add': true,
   'memory:update': true,

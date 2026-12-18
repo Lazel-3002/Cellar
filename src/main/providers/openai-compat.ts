@@ -1,4 +1,4 @@
-import { effortValue } from '@shared/reasoning';
+import { effortValue, hasXHigh, templateEffortValues } from '@shared/reasoning';
 import type { StreamEvent, ThinkingLevel } from '@shared/types/chat';
 import type { InferenceParams, ModelCapabilities, ModelEntry, ReasoningStyle } from '@shared/types/models';
 import { fetchWithTimeout } from '../lib/util';
@@ -225,8 +225,12 @@ export interface OpenAIModelList {
     max_model_len?: number;
     context_length?: number;
     architecture?: { input_modalities?: string[] };
+    /** Basalt: the thinking levels the loaded model takes. */
+    reasoning?: { supported_efforts?: string[] };
   }>;
 }
+
+type OpenAIModelRow = NonNullable<OpenAIModelList['data']>[number];
 
 export async function fetchOpenAIModels(baseUrl: string, apiKey?: string, timeoutMs = 2500): Promise<OpenAIModelList> {
   const res = await fetchWithTimeout(`${trimBaseUrl(baseUrl)}/v1/models`, { headers: authHeaders(apiKey), timeoutMs });
@@ -242,6 +246,47 @@ export async function isStrataServer(baseUrl: string, apiKey?: string, timeoutMs
   } catch {
     return false;
   }
+}
+
+/**
+ * The efforts the loaded model of a Strata or PolyStrata server takes beyond low / medium / high, read from the chat
+ * template on /props. Only a template with an xhigh above high (Qwen 4) is reported: the server itself maps
+ * low / medium / high onto the others. Undefined for those, and when the server does not say.
+ */
+export async function strataEfforts(baseUrl: string, apiKey?: string, timeoutMs = 1500): Promise<{ modelId: string; effortValues: string[] } | undefined> {
+  try {
+    const res = await fetchWithTimeout(`${trimBaseUrl(baseUrl)}/props`, { headers: authHeaders(apiKey), timeoutMs });
+    if (!res.ok) return undefined;
+    const props = (await res.json()) as { model_alias?: string; chat_template?: string };
+    const effortValues = templateEffortValues(props.chat_template ?? '');
+    return props.model_alias && hasXHigh(effortValues) ? { modelId: props.model_alias, effortValues: effortValues! } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a Basalt server's model does, from its own row in /v1/models, whatever its name suggests. Undefined for any
+ * other server. Basalt calls Qwen 4's top level `max`; that is XHigh here, and Basalt takes `xhigh` back for it.
+ */
+export function basaltModel(row: OpenAIModelRow): { capabilities: ModelCapabilities; reasoningStyle: ReasoningStyle; effortValues?: string[] } | undefined {
+  if (row.owned_by !== 'basalt') return undefined;
+  const guess = guessCapabilitiesFromName(row.id);
+  // `none` is Off, and `minimal` has no level here.
+  const tiers = (row.reasoning?.supported_efforts ?? []).filter((e) => e !== 'none' && e !== 'minimal');
+  const efforts = tiers.includes('xhigh') ? tiers : tiers.map((e) => (e === 'max' ? 'xhigh' : e));
+  // With no level listed the model may still think on or off, so the name's guess stays.
+  const reasoningStyle: ReasoningStyle = efforts.length > 1 ? 'effort-off' : efforts.length === 1 ? 'toggle' : guess.reasoningStyle;
+  return {
+    capabilities: {
+      ...guess.capabilities,
+      vision: row.architecture?.input_modalities?.includes('image') ?? false,
+      tools: true,
+      reasoning: reasoningStyle !== 'none',
+    },
+    reasoningStyle,
+    effortValues: efforts.length > 1 ? efforts : undefined,
+  };
 }
 
 /** Best-effort capability guess for servers that only expose model ids. */

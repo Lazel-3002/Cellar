@@ -7,10 +7,12 @@ import type { StoredProviderConfig } from '../db/provider-configs';
 import { paths } from '../system/paths';
 import {
   baseEntry,
+  basaltModel,
   fetchEmbeddings,
   fetchOpenAIModels,
   guessCapabilitiesFromName,
   isStrataServer,
+  strataEfforts,
   samplingBody,
   streamChatCompletion,
   thinkingBody,
@@ -76,19 +78,22 @@ export class OpenAIServerProvider implements Provider {
       fetchOpenAIModels(cfg.baseUrl, cfg.apiKey, 4000),
       this.kind === 'openai' ? isStrataServer(cfg.baseUrl, cfg.apiKey) : false,
     ]);
+    const efforts = strata ? await strataEfforts(cfg.baseUrl, cfg.apiKey) : undefined;
     return (list.data ?? []).map((m) => {
-      let guess = guessCapabilitiesFromName(m.id);
+      // Basalt says for each model which thinking levels it takes and whether it reads pictures.
+      const basalt = basaltModel(m);
+      let guess = basalt ?? guessCapabilitiesFromName(m.id);
       // Strata and PolyStrata take off / low / medium / high for every chat model and say which ones read pictures,
-      // whatever the model's name suggests.
+      // whatever the model's name suggests. The loaded model's template can add xhigh (see strataEfforts).
       if (strata && !guess.capabilities.embedding) {
         const vision = m.architecture?.input_modalities?.includes('image') ?? guess.capabilities.vision;
         guess = { capabilities: { ...guess.capabilities, vision, tools: true, reasoning: true }, reasoningStyle: 'effort-off' };
       }
       const contextLength = m.max_model_len ?? m.context_length;
       return baseEntry({
-        // Strata's number is the window it is running with, so it comes before Cellar's default length. Another
+        // Strata's and Basalt's number is the window they are running with, so it comes before Cellar's default length. Another
         // server's is only what the model could take: a hosted one at its full length costs far more per message.
-        ...(strata && contextLength ? { loadedContextLength: contextLength } : {}),
+        ...((strata || basalt) && contextLength ? { loadedContextLength: contextLength } : {}),
         ref: { providerId: cfg.id, modelId: m.id },
         providerKind: this.kind,
         providerName: cfg.name,
@@ -97,6 +102,7 @@ export class OpenAIServerProvider implements Provider {
         contextLength,
         capabilities: guess.capabilities,
         reasoningStyle: guess.reasoningStyle,
+        effortValues: basalt ? basalt.effortValues : efforts?.modelId === m.id ? efforts.effortValues : undefined,
         // These servers only list models they can serve right now.
         loaded: true,
         source: 'remote',
@@ -113,7 +119,7 @@ export class OpenAIServerProvider implements Provider {
         model: req.entry.ref.modelId,
         messages: toOpenAIMessages(req.messages, this.flavor),
         ...samplingBody(req.params, this.flavor),
-        ...thinkingBody(req.entry.reasoningStyle, req.thinking, this.flavor),
+        ...thinkingBody(req.entry.reasoningStyle, req.thinking, this.flavor, req.entry.effortValues),
         ...toolsBody(req.tools, this.flavor),
       },
       signal: req.signal,

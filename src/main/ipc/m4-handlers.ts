@@ -21,6 +21,7 @@ import { errorMessage } from '../lib/util';
 import { paths } from '../system/paths';
 import { tts } from '../voice/tts';
 import { voice } from '../voice/whisper';
+import { registerExtensionHandlers } from './extension-handlers';
 import { handle } from './register';
 
 const scope = z.enum(['chat', 'task', 'code', 'design', 'math', 'study']);
@@ -59,15 +60,16 @@ function focusedWindow(): BrowserWindow | undefined {
 }
 
 export function registerM4Handlers(): void {
+  registerExtensionHandlers();
   handle('app:background', async () => ({ quickEntryActive: quickEntryShortcutActive(), claudeDesktopConfig: existsSync(paths().claudeDesktopConfig), claudeSkills: await claudeSkillsAvailable() }));
   handle('app:openConversation', (conversationId, kind) => openConversation(z.string().min(1).parse(conversationId), z.enum(['chat', 'task', 'code', 'design', 'math', 'study']).parse(kind)));
   handle('app:hideQuickEntry', () => hideQuickEntry());
   handle('system:pickPath', async (kind) => {
     const win = focusedWindow();
     const options = {
-      title: kind === 'skill' ? 'Choose a skill folder or a .zip / .skill file' : 'Choose a plugin folder or a .zip file',
-      properties: ['openFile', 'openDirectory'] as Array<'openFile' | 'openDirectory'>,
-      filters: [{ name: kind === 'skill' ? 'Skill archives' : 'Plugin archives', extensions: kind === 'skill' ? ['zip', 'skill'] : ['zip'] }],
+      title: kind === 'skill' ? 'Choose a skill folder or a .zip / .skill file' : kind === 'extension' ? 'Choose an extension (.mcpb, .dxt or .zip)' : 'Choose a plugin folder or a .zip file',
+      properties: (kind === 'extension' ? ['openFile'] : ['openFile', 'openDirectory']) as Array<'openFile' | 'openDirectory'>,
+      filters: [kind === 'extension' ? { name: 'Extensions', extensions: ['mcpb', 'dxt', 'zip'] } : { name: kind === 'skill' ? 'Skill archives' : 'Plugin archives', extensions: kind === 'skill' ? ['zip', 'skill'] : ['zip'] }],
     };
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     return result.canceled ? null : result.filePaths[0] ?? null;

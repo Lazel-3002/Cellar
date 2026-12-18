@@ -69,6 +69,11 @@ export interface AgentTool<S extends z.ZodType = z.ZodType> {
    * no approval is needed.
    */
   approval?(args: z.output<S>, ctx: ToolContext): Promise<ApprovalRequest | null>;
+  /**
+   * The user is asked every time this tool runs (when approval() returns a request): bypass mode, "always allow" and the
+   * automatic reviewer model cannot answer for them. For actions that run third-party code, such as installing an extension.
+   */
+  alwaysAsk?: boolean;
   run(args: z.output<S>, ctx: ToolContext): Promise<string>;
 }
 

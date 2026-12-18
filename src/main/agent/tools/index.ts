@@ -14,6 +14,7 @@ import { deleteFileTool, editFileTool, globTool, grepTool, listDir, moveFileTool
 import { mcpGetPromptTool, mcpPromptsTool, mcpReadResourceTool, mcpResourcesTool } from './mcp';
 import { createDocx, createPdf, createPptx, createXlsx, normalizeTodoArgs, todoWrite } from './plan-docs';
 import { askUserTool } from './ask';
+import { installExtensionTool, searchExtensionsTool } from './extensions';
 import { askExpertTool } from './expert';
 import { cancelReminderTool, createReminderTool, listRemindersTool } from './reminder';
 import type { AgentTool } from './types';
@@ -66,7 +67,7 @@ function hasChatReference(settings: Pick<AppSettings, 'chatReferenceEnabled' | '
 }
 
 export interface ExtraToolOptions {
-  settings: Pick<AppSettings, 'memoryEnabled' | 'chatReferenceEnabled' | 'searchPastChats' | 'browserEnabled' | 'selfScheduling' | 'computerUse' | 'computerDecisionMode' | 'computerDecisionModel' | 'expertEnabled' | 'expertModel'>;
+  settings: Pick<AppSettings, 'memoryEnabled' | 'chatReferenceEnabled' | 'searchPastChats' | 'browserEnabled' | 'selfScheduling' | 'computerUse' | 'computerDecisionMode' | 'computerDecisionModel' | 'expertEnabled' | 'expertModel' | 'extensionTools'>;
   /** At least one skill is enabled. */
   skills: boolean;
   incognito: boolean;
@@ -96,6 +97,11 @@ export async function extraTools(options: ExtraToolOptions): Promise<AgentTool[]
     tools.push(...COMPUTER_TOOLS.filter((t) => (!options.readOnly || COMPUTER_READ_ONLY.has(t.name)) && (t.name !== 'computer_auto' || decides)));
   }
   if (options.images) tools.push(...(await imageToolsIfReady()));
+  // Off by default and absent from the list (so costing no context) unless the setting is on. Installing never happens in plan or ask modes.
+  if (options.settings.extensionTools && !options.incognito) {
+    tools.push(searchExtensionsTool as AgentTool);
+    if (!options.readOnly) tools.push(installExtensionTool as AgentTool);
+  }
   if (options.reminders && options.settings.selfScheduling && !options.incognito) tools.push(createReminderTool as AgentTool, listRemindersTool as AgentTool, cancelReminderTool as AgentTool);
   if (options.expert && options.settings.expertEnabled && options.settings.expertModel && !options.incognito) tools.push(askExpertTool as AgentTool);
   if (options.settings.memoryEnabled && !options.incognito) tools.push(rememberTool as AgentTool, forgetTool as AgentTool);

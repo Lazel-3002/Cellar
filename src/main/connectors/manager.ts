@@ -20,6 +20,7 @@ import { paths } from '../system/paths';
 import { authUrlFor, CellarOAuthProvider, closeOAuthServer, forgetOAuth } from './oauth';
 import { hasOAuthTokens } from './oauth-store';
 import { handleSampling } from './sampling';
+import { deleteExtensionRecord, getExtensionRecord, listExtensionRecords, removeOwnedFolder } from './extension-store';
 import { deleteStoredConnector, listStoredConnectors, pluginOverrides, saveStoredConnector, setStoredEnabled, setStoredToolPolicy } from './store';
 
 const log = logger('connectors');
@@ -150,7 +151,9 @@ class ConnectorManager {
         createdAt: 0,
       };
     });
-    return [...listStoredConnectors(), ...fromPlugins];
+    const origins = new Map(listExtensionRecords().map((r) => [r.connectorId, r.source]));
+    const stored = listStoredConnectors().map((c) => (origins.has(c.id) ? { ...c, extension: { source: origins.get(c.id)! } } : c));
+    return [...stored, ...fromPlugins];
   }
 
   private status(live: Live): ConnectorStatus {
@@ -425,9 +428,14 @@ class ConnectorManager {
 
   async remove(id: string): Promise<void> {
     if (id.startsWith('plugin:')) throw new Error('This connector comes from a plugin. Turn it off here, or remove the plugin.');
+    const extension = getExtensionRecord(id);
     deleteStoredConnector(id);
+    deleteExtensionRecord(id);
     forgetOAuth(id);
     await this.sync();
+    // After the server has stopped (sync closes it): Windows will not delete a folder a running program holds open.
+    // Claude Desktop's folders are never owned, so they are left alone.
+    if (extension) await removeOwnedFolder(extension).catch((err) => log.warn(`could not delete ${extension.dir}`, errorMessage(err)));
   }
 
   /** Signs out of a connector's OAuth session (forgets tokens and client registration) and reconnects. */

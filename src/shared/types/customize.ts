@@ -114,7 +114,75 @@ export interface ConnectorConfig {
   toolPolicies: Record<string, ToolPolicy>;
   /** Set for connectors a plugin provides (edited through the plugin). */
   pluginName?: string;
+  /** Set for connectors installed from an extension; "claude-desktop" ones point at Claude Desktop's own folder. */
+  extension?: { source: ExtensionSource };
   createdAt: number;
+}
+
+export type ExtensionSource = 'file' | 'claude-desktop' | 'registry';
+
+/** One thing the user fills in before an extension is added (manifest user_config, or a registry environment variable or header). */
+export interface ExtensionField {
+  key: string;
+  title: string;
+  description: string;
+  type: 'string' | 'number' | 'boolean' | 'directory' | 'file';
+  required: boolean;
+  sensitive: boolean;
+  default?: string;
+}
+
+/** What installing an extension would do, shown for an explicit confirm before anything is saved or run. */
+export interface ExtensionPlan {
+  /** Pass to extensions:confirm or extensions:cancel. */
+  token: string;
+  name: string;
+  description: string;
+  version?: string;
+  source: ExtensionSource;
+  fields: ExtensionField[];
+  transport: ConnectorTransport;
+  /** stdio: what Cellar will run. {key} marks a value the user fills in. */
+  command: string;
+  args: string[];
+  /** Variable names that will be set (values of secret ones are never shown). */
+  env: string[];
+  /** http / sse */
+  url: string;
+  /** The folder the server runs from, when it has one. */
+  dir?: string;
+  /** Cellar copies the extension into its own folder and deletes it on removal. */
+  owned: boolean;
+}
+
+/** An extension Claude Desktop installed, which Cellar can point a connector at. */
+export interface ClaudeDesktopExtension {
+  dir: string;
+  name: string;
+  version?: string;
+  description: string;
+  /** Already added as a connector. */
+  added: boolean;
+  /** Not usable here (unreadable or unsupported manifest). */
+  error?: string;
+}
+
+export interface RegistryOption {
+  kind: 'npm' | 'pypi' | 'remote' | 'other';
+  label: string;
+  supported: boolean;
+  /** Why it cannot be installed. */
+  reason?: string;
+}
+
+export interface RegistryServer {
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  websiteUrl?: string;
+  repository?: string;
+  options: RegistryOption[];
 }
 
 export type ConnectorInput = Omit<ConnectorConfig, 'id' | 'createdAt' | 'toolPolicies' | 'pluginName'> & { id?: string };

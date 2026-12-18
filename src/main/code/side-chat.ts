@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { branchPath } from '@shared/message-tree';
 import type { AgentPart, ToolPartStatus } from '@shared/types/agent';
-import type { Conversation, Message } from '@shared/types/chat';
+import { THINKING_LEVELS, type Conversation, type Message } from '@shared/types/chat';
 import type { SideChatEvent, SideChatMessage, SideChatRequest } from '@shared/types/code';
 import type { ModelEntry, ModelRef } from '@shared/types/models';
 import { transcriptForSummary } from '../agent/history';
@@ -46,7 +46,7 @@ const requestSchema = z.object({
     .max(MAX_SIDE_MESSAGES, FRIENDLY_ERRORS.tooMany)
     .refine((messages) => messages[messages.length - 1]?.role === 'user' && messages[messages.length - 1].content.trim().length > 0, FRIENDLY_ERRORS.noQuestion),
   model: z.object({ providerId: z.string().min(1), modelId: z.string().min(1) }),
-  thinking: z.enum(['off', 'on', 'low', 'medium', 'high']),
+  thinking: z.enum(THINKING_LEVELS),
 });
 
 export function parseSideChatRequest(input: unknown): SideChatRequest {

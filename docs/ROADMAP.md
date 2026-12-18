@@ -1399,3 +1399,37 @@ connections to the CDN (0.07 to 15 MB/s among eight at once), and `downloadFile`
 - Tested against a local server (`tests/unit/download-parallel.test.ts`). Against Hugging Face only the range
   replies, reuse of the redirected link, and that Electron opens 8 separate connections (72 MB in 6 s with a
   single-stream download also running) were checked; no speed figure for the new code yet.
+
+## XHigh for Qwen 4 — built 2026-12-05, not yet used from the app
+
+- Qwen 4's template takes xhigh / high / low / off. On PolyStrata the picker offered Medium, which the server runs
+  as High, and xhigh could not be reached. It now offers **Off / Low / High / XHigh**, on llama.cpp and PolyStrata.
+- XHigh is a button only for a template that takes both high and xhigh. Other models keep their buttons; a saved
+  XHigh runs as High there (Bonsai-like templates: their High, which already sends xhigh).
+- Strata / PolyStrata: the loaded model's template is read from `/props`. Other installed models, and templates
+  without both values (Qwen 3.8 included), keep Off / Low / Medium / High.
+- Not changed: the Benchmark page still offers Low / Medium / High (Medium is recorded as High for Qwen 4), and the
+  local server's Ollama routes accept low / medium / high.
+- **Checked**: unit tests (`thinking.test.ts`, `network.test.ts` with a mock PolyStrata) and the local Qwen 4
+  template rendered per level with Python Jinja2. No request was sent to a model. The installed 15.0.0
+  app does not have this: it needs `npm run dev` or a new build.
+
+## Connector extensions (.mcpb / .dxt, Claude Desktop, MCP registry) — built 2026-12-13, not yet used from the app
+
+- **Claude Desktop's extensions**: Customize > Connectors lists `%APPDATA%\Claude\Claude Extensions\*` with an Add button. The
+  connector points at that folder (never copied, never deleted by Cellar) and is marked "from Claude Desktop".
+- **Install extension** (button and drag-drop of a .mcpb / .dxt / .zip with manifest.json): unpacked into
+  `~/.cellar/extensions/<slug>` (zip-slip checked), `user_config` asked for (values go to the encrypted env), then a confirm
+  dialog shows the exact command. Nothing is saved or started before Confirm; Cellar never runs `uv sync` or `npm install`
+  itself. Removing the connector deletes the folder. The folder is recorded in the `connector_extensions` table (migration 17).
+- **Translation** (`connectors/extensions.ts`): `uv run x` becomes `<abs uv> --project <folder> run x` (no cwd field);
+  `${__dirname}` is filled in; Python servers get `PYTHONPATH`, `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`; uv, uvx and npx are
+  stored as absolute paths. A secret `user_config` value used in `args` is refused (only env is encrypted).
+- **MCP registry** (`connectors/extension-registry.ts`): search `registry.modelcontextprotocol.io/v0.1/servers?version=latest`;
+  npm becomes npx (`-y` added), PyPI becomes uvx (`pkg@version`), streamable-http / sse become remote connectors. mcpb packages
+  and custom package registries are listed as unsupported.
+- **Agent tools** `search_extensions` and `install_extension`: off by default (composer tools menu > "Find extensions"), absent from the
+  tool list when off. `install_extension` is `alwaysAsk`: a new flag on `AgentTool` that makes the runner ask in every approval
+  mode (bypass and the reviewer model cannot answer) and shows the command. It will not install anything that needs secrets.
+- **Checked**: `extensions.test.ts` (translation, zip-slip, install and removal against a real stdio server, mocked registry) and
+  `agent-runner.test.ts`. No real Blender extension was installed or run.

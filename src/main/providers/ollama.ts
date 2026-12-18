@@ -59,7 +59,7 @@ export function ollamaOptions(params: InferenceParams, load: LoadConfig): Record
 
 export function ollamaThink(style: ReasoningStyle, level: string): boolean | string | undefined {
   if (style === 'none' || style === 'always') return style === 'always' ? true : undefined;
-  if (style === 'effort') return level === 'off' ? 'low' : level === 'on' ? 'medium' : level;
+  if (style === 'effort') return level === 'off' ? 'low' : level === 'on' ? 'medium' : level === 'xhigh' ? 'high' : level;
   return level !== 'off';
 }
 

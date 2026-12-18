@@ -5,11 +5,12 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { StreamEvent } from '../../src/shared/types/chat';
+import type { StreamEvent, ThinkingLevel } from '../../src/shared/types/chat';
+import { DEFAULT_INFERENCE_PARAMS } from '../../src/shared/types/models';
 import { ChecksumError, downloadFile } from '../../src/main/lib/download';
 import { guessCapabilitiesFromName, streamChatCompletion, thinkingBody } from '../../src/main/providers/openai-compat';
 import { OpenAIServerProvider } from '../../src/main/providers/openai-server';
-import { templateEffortValues } from '../../src/shared/reasoning';
+import { templateEffortValues, thinkingOptions } from '../../src/shared/reasoning';
 
 const payload = Buffer.alloc(256 * 1024);
 for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
@@ -18,6 +19,7 @@ const sha = createHash('sha256').update(payload).digest('hex');
 let server: Server;
 let base = '';
 let lastRange: string | undefined;
+let lastQwen4Request: Record<string, unknown> | undefined;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -59,6 +61,37 @@ beforeAll(async () => {
         ? { status: 'ok', ...(kind === 'poly' ? { service: 'strata' } : {}) }
         : { data: [{ id: 'qwen3.6-35b-a3b-ud-q4_k_m', max_model_len: 65536, architecture: { input_modalities: ['text'] } }] };
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(json));
+      return;
+    }
+    // A PolyStrata with Qwen 4 loaded and a second model it could switch to; /props describes the loaded one.
+    if (req.url === '/qwen4/health') return void res.writeHead(200).end(JSON.stringify({ status: 'ok', service: 'strata' }));
+    if (req.url === '/qwen4/v1/models') return void res.writeHead(200).end(JSON.stringify({ data: [{ id: 'qwen4-35b-a3b' }, { id: 'qwen3.6-35b-a3b' }] }));
+    if (req.url === '/qwen4/props') {
+      const chat_template = "{%- if reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}{{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort) }}";
+      return void res.writeHead(200).end(JSON.stringify({ model_alias: 'qwen4-35b-a3b', chat_template }));
+    }
+    if (req.url === '/qwen4/v1/chat/completions') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        lastQwen4Request = JSON.parse(body);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end('data: [DONE]\n\n');
+      });
+      return;
+    }
+    // A Basalt with Qwen 4: each row in /v1/models says which levels the model takes and what it reads.
+    if (req.url === '/basalt/health') return void res.writeHead(200).end(JSON.stringify({ status: 'ok', service: 'basalt' }));
+    if (req.url === '/basalt/v1/models') {
+      const row = (id: string, supported_efforts: string[], input_modalities: string[]) => ({ id, owned_by: 'basalt', context_length: 32768, architecture: { input_modalities }, reasoning: { supported_efforts } });
+      return void res.writeHead(200).end(JSON.stringify({ data: [row('Qwen4-35B-A3B Uncensored', ['max', 'high', 'low', 'none'], ['text', 'image']), row('On-Off 9B', ['high', 'none'], ['text']), row('Plain 7B', ['none'], ['text'])] }));
+    }
+    if (req.url === '/basalt/v1/chat/completions') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        lastQwen4Request = JSON.parse(body);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end('data: [DONE]\n\n');
+      });
       return;
     }
     res.writeHead(404).end();
@@ -149,6 +182,33 @@ describe('templates whose top effort is xhigh', () => {
   });
 });
 
+describe('a Basalt connection', () => {
+  const provider = () => new OpenAIServerProvider(() => ({ id: 'c', kind: 'openai', name: 'Server', baseUrl: `${base}/basalt`, enabled: true }) as never, 'openai');
+
+  it('takes thinking levels, pictures and context from what Basalt reports, not from the name', async () => {
+    const [qwen4, onOff, plain] = await provider().listModels();
+    expect(thinkingOptions(qwen4).map((o) => o.label)).toEqual(['Off', 'Low', 'High', 'XHigh']);
+    expect(qwen4.capabilities).toMatchObject({ reasoning: true, vision: true, tools: true });
+    expect(qwen4.loadedContextLength).toBe(32768);
+    expect(thinkingOptions(onOff).map((o) => o.label)).toEqual(['Off', 'On']);
+    expect(plain.reasoningStyle).toBe('none');
+    expect(plain.capabilities.vision).toBe(false);
+  });
+
+  it('sends the picked level with each message', async () => {
+    const server = provider();
+    const [qwen4] = await server.listModels();
+    const send = async (thinking: ThinkingLevel) => {
+      const request = { entry: qwen4, messages: [{ role: 'user', content: 'Hi' }], params: DEFAULT_INFERENCE_PARAMS, thinking, signal: new AbortController().signal };
+      for await (const _ of server.chat(request as never)) void _;
+      return lastQwen4Request;
+    };
+    expect((await send('xhigh'))?.reasoning_effort).toBe('xhigh');
+    expect((await send('low'))?.reasoning_effort).toBe('low');
+    expect((await send('off'))?.chat_template_kwargs).toEqual({ enable_thinking: false });
+  });
+});
+
 describe('a PolyStrata connection', () => {
   const entry = async (path: string) => {
     const provider = new OpenAIServerProvider(() => ({ id: 'c', kind: 'openai', name: 'Server', baseUrl: `${base}/${path}`, enabled: true }) as never, 'openai');
@@ -164,6 +224,20 @@ describe('a PolyStrata connection', () => {
     expect(model.capabilities.vision).toBe(false);
     expect(thinkingBody(model.reasoningStyle, 'off', 'generic')).toEqual({ chat_template_kwargs: { enable_thinking: false } });
     expect(thinkingBody(model.reasoningStyle, 'high', 'generic')).toEqual({ reasoning_effort: 'high' });
+  });
+
+  it('adds xhigh for a loaded model whose template has it above high, and sends it', async () => {
+    const provider = new OpenAIServerProvider(() => ({ id: 'c', kind: 'openai', name: 'Server', baseUrl: `${base}/qwen4`, enabled: true }) as never, 'openai');
+    const [qwen4, other] = await provider.listModels();
+    expect(thinkingOptions(qwen4).map((o) => o.label)).toEqual(['Off', 'Low', 'High', 'XHigh']);
+    expect(thinkingOptions(other).map((o) => o.label)).toEqual(['Off', 'Low', 'Medium', 'High']);
+    const send = async (thinking: ThinkingLevel) => {
+      const request = { entry: qwen4, messages: [{ role: 'user', content: 'Hi' }], params: DEFAULT_INFERENCE_PARAMS, thinking, signal: new AbortController().signal };
+      for await (const _ of provider.chat(request as never)) void _;
+      return lastQwen4Request?.reasoning_effort;
+    };
+    expect(await send('xhigh')).toBe('xhigh');
+    expect(await send('medium')).toBe('high');
   });
 
   it('leaves other servers to the guess from the name', async () => {

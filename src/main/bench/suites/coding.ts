@@ -45,7 +45,7 @@ function codingTask(p: CodingProblem): BenchTask {
       const prompt = codingPrompt(p);
       const maxTokens = replyLimit(16_384, ctx);
       const answer = await ask(ctx.entry, [{ role: 'user', content: prompt }], { thinking: ctx.thinking, maxTokens, signal: ctx.signal });
-      const code = extractCode(answer.text);
+      const code = extractCode(answer.text, p.name);
       const detail = { prompt, output: answer.text, reasoning: answer.reasoning || undefined, expected: `${p.tests.length} hidden tests` };
       if (answer.loop) return { passed: false, score: 0, answer, detail: { ...detail, verdict: loopVerdict(answer.loop) } };
       if (answer.timedOut) return { passed: false, score: 0, answer, detail: { ...detail, verdict: `Ran out of time (${TIME_LIMIT_MS / 60_000} minutes).` } };

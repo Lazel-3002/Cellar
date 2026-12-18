@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { AppWindow, Brain, Ellipsis, Globe, Info, ListChecks, MessagesSquare, MousePointerClick, Plug, Settings2, ShieldCheck, Sparkles, SquareTerminal } from 'lucide-react';
+import { AppWindow, Brain, Ellipsis, Globe, Info, ListChecks, MessagesSquare, MousePointerClick, Plug, Puzzle, Settings2, ShieldCheck, Sparkles, SquareTerminal } from 'lucide-react';
 import type { ToolScope } from '@shared/types/customize';
 import type { ModelRef } from '@shared/types/models';
 import type { AppSettings } from '@shared/types/settings';
@@ -63,7 +63,7 @@ function ApprovalSubmenu({ settings, keepOpen }: { settings: AppSettings; keepOp
   );
 }
 
-type SwitchKey = 'web' | 'memoryEnabled' | 'chatCommands' | 'browserEnabled' | 'computerUse' | 'followUps';
+type SwitchKey = 'web' | 'extensionTools' | 'memoryEnabled' | 'chatCommands' | 'browserEnabled' | 'computerUse' | 'followUps';
 type SwitchGroup = 'does' | 'context' | 'extras';
 interface Switch {
   key: SwitchKey;
@@ -81,6 +81,7 @@ function switchesFor(scope: ToolScope, settings: AppSettings | undefined): Switc
   const webOn = scope === 'chat' ? settings.chatWebSearch : settings.coworkWebAccess;
   const all: Switch[] = [
     { key: 'web', label: 'Web search', short: 'Web', icon: <Globe />, group: 'does', on: webOn, patch: scope === 'chat' ? { chatWebSearch: !webOn } : { coworkWebAccess: !webOn } },
+    { key: 'extensionTools', label: 'Find extensions', short: 'Extensions', icon: <Puzzle />, group: 'does', on: settings.extensionTools, patch: { extensionTools: !settings.extensionTools } },
     { key: 'chatCommands', label: 'Run commands', short: 'Commands', icon: <SquareTerminal />, group: 'does', on: settings.chatCommands, patch: { chatCommands: !settings.chatCommands } },
     { key: 'browserEnabled', label: 'Built-in browser', short: 'Browser', icon: <AppWindow />, group: 'does', on: settings.browserEnabled, patch: { browserEnabled: !settings.browserEnabled } },
     { key: 'computerUse', label: 'Use the computer', short: 'Computer', icon: <MousePointerClick />, group: 'does', on: settings.computerUse, patch: { computerUse: !settings.computerUse } },

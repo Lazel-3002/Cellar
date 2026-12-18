@@ -700,7 +700,7 @@ class ChatOrchestrator {
   private async chatUsesTools(store: ChatStore, entry: ModelEntry, voiceComputer = false): Promise<boolean> {
     if (!entry.capabilities.tools) return false;
     const app = settings.get();
-    if (app.chatWebSearch || app.browserEnabled || app.computerUse || voiceComputer) return true;
+    if (app.chatWebSearch || app.browserEnabled || app.computerUse || app.extensionTools || voiceComputer) return true;
     const hasChatRef = app.chatReferenceEnabled || app.searchPastChats;
     if (!store.incognito && (app.memoryEnabled || hasChatRef)) return true;
     if (connectors.available().length > 0) return true;

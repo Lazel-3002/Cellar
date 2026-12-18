@@ -438,4 +438,12 @@ export const migrations: string[] = [
   );
   CREATE INDEX voice_history_created ON voice_history(created_at DESC);
   `,
+  /* 17: Connectors installed from an extension (.mcpb / .dxt / registry / Claude Desktop): the folder, and whether Cellar owns (and may delete) it */ `
+  CREATE TABLE connector_extensions (
+    connector_id TEXT PRIMARY KEY,
+    dir TEXT NOT NULL,
+    owned INTEGER NOT NULL,
+    source TEXT NOT NULL
+  );
+  `,
 ];

@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import { app, BrowserWindow, dialog, shell } from 'electron';
 import { z } from 'zod';
 import type { AppInfo } from '@shared/ipc-contract';
+import { THINKING_LEVELS } from '@shared/types/chat';
 import { Workspace } from '../agent/workspace';
 import { apiServer } from '../api/local-server';
 import { registerBenchHandlers } from '../bench/ipc';
@@ -52,7 +53,7 @@ import { registerM4Handlers } from './m4-handlers';
 import { handle } from './register';
 
 const modelRef = z.object({ providerId: z.string().min(1), modelId: z.string().min(1) });
-const thinking = z.enum(['off', 'on', 'low', 'medium', 'high']);
+const thinking = z.enum(THINKING_LEVELS);
 
 const permissionMode = z.enum(['ask', 'auto-edits', 'plan']);
 

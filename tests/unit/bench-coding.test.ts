@@ -197,4 +197,14 @@ describe('the sandbox', () => {
     expect(extractCode('```\nfunction b() {}\n```')).toBe('function b() {}');
     expect(extractCode('function c() {}')).toBe('function c() {}');
   });
+
+  it('takes the block that defines the function, not the examples after it', () => {
+    const fence = (code: string) => `\`\`\`javascript\n${code}\n\`\`\``;
+    const answer = fence('function parseCSV(text) { return []; }');
+    expect(extractCode(`${answer}\nExamples:\n${fence('parseCSV("");')}`, 'parseCSV')).toBe('function parseCSV(text) { return []; }');
+    // a corrected version later in the reply still wins
+    expect(extractCode(`${answer}\nBetter:\n${fence('const parseCSV = (t) => [t];')}`, 'parseCSV')).toBe('const parseCSV = (t) => [t];');
+    // nothing defines it: as before
+    expect(extractCode(fence('other();'), 'parseCSV')).toBe('other();');
+  });
 });
